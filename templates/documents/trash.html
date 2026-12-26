@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}سلة المحذوفات · SmartArchive{% endblock %}
+{% block page_heading %}سلة المحذوفات{% endblock %}
+{% block content %}
+<section class="page-intro"><div><span class="panel-kicker">RECOVERABLE DELETION</span><h1>سلة المحذوفات</h1><p>المستندات هنا مخفية من المكتبة والتنزيلات، ويمكن استعادتها أو حذفها نهائيًا.</p></div><a class="button button-quiet" href="{% url 'document_list' %}">العودة للمكتبة</a></section>
+<section class="panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>المستند</th><th>النوع</th><th>الملف المصدر</th><th>تاريخ الحذف</th><th>الإجراء</th></tr></thead><tbody>{% for document in page_obj %}<tr><td><a class="row-title" href="{% url 'document_detail' document.id %}">{{ document.display_name }}</a></td><td>{{ document.type_label }}</td><td>{{ document.upload.original_filename|truncatechars:36 }}</td><td>{{ document.deleted_at|date:"Y-m-d H:i" }}</td><td><div class="intro-actions"><form method="post" action="{% url 'document_restore' document.id %}">{% csrf_token %}<button class="button button-primary" type="submit">استعادة</button></form><form method="post" action="{% url 'document_permanently_delete' document.id %}" onsubmit="return confirm('حذف نهائي لا يمكن التراجع عنه. هل أنت متأكد؟');">{% csrf_token %}<button class="button button-danger" type="submit">حذف نهائي</button></form></div></td></tr>{% empty %}<tr><td colspan="5">سلة المحذوفات فارغة.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endblock %}

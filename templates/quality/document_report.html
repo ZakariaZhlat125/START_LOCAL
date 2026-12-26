@@ -1,0 +1,39 @@
+{% if quality_report %}
+<section class="panel quality-report-panel">
+  <div class="panel-heading">
+    <div><span class="panel-kicker">DOCUMENT QUALITY / VALIDATION</span><h2>تقرير جودة المستند</h2><p>تقييم مستقل للقراءة وسلامة الملف والفحوص التجارية الداخلية.</p></div>
+    <span class="quality-status quality-{{ quality_report.overall_status }}">{{ quality_report.get_overall_status_display }}</span>
+  </div>
+  <div class="quality-component-grid">
+    <div class="quality-component quality-component-{{ quality_report.ocr_status }}">
+      <small>قراءة OCR</small>
+      <strong>{{ quality_report.get_ocr_status_display }}</strong>
+      <span>أفضل ثقة قراءة: {% if quality_report.ocr_confidence != None %}{{ quality_report.ocr_confidence|floatformat:1 }}٪{% else %}غير متاحة{% endif %}</span>
+      <span>قراءات متوافقة: {{ quality_report.agreement_count }} · مستويات DPI: {{ quality_report.distinct_dpi_count }}</span>
+    </div>
+    <div class="quality-component quality-component-{{ quality_report.integrity_status }}">
+      <small>سلامة ملف PDF</small>
+      <strong>{{ quality_report.get_integrity_status_display }}</strong>
+      <span>صفحات متوقعة: {{ quality_report.expected_pdf_pages }}</span>
+      <span>صفحات فعلية: {{ quality_report.actual_pdf_pages|default:"لم تُفحص" }}</span>
+    </div>
+    <div class="quality-component quality-component-{{ quality_report.business_status }}">
+      <small>التحقق المحاسبي</small>
+      <strong>{{ quality_report.get_business_status_display }}</strong>
+      <span>فحوص داخلية فقط؛ لا يوجد ربط ERP حتى الآن.</span>
+    </div>
+  </div>
+  {% if quality_report.findings %}
+  <div class="quality-findings">
+    <h3>الملاحظات والأدلة</h3>
+    {% for finding in quality_report.findings %}
+    <div class="quality-finding quality-finding-{{ finding.severity }}">
+      <div><strong>{{ finding.title }}</strong><span>{{ finding.detail }}</span></div>
+      <small>{{ finding.area }} · {{ finding.code }}</small>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="quality-footnote">آخر تقييم: {{ quality_report.evaluated_at|date:"Y-m-d H:i" }} · محرك الجودة {{ quality_report.engine_version }}. هذا التقرير لا يغيّر رقم المستند أو محتوى PDF.</div>
+</section>
+{% endif %}

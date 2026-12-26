@@ -1,0 +1,74 @@
+{% load static %}
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101827">
+  <title>{% block title %}SmartArchive{% endblock %}</title>
+
+
+
+  <!-- Bootstrap 5.3.9 RTL: pinned stable release with Subresource Integrity. -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.rtl.min.css" rel="stylesheet" integrity="sha384-fFMX5LqaHoT6olm8r/JTe3Dg4+vFEFXrVlhIo8IGs96iA+JhgKLLYwY4y2fHeyMY" crossorigin="anonymous">
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  <link rel="stylesheet" href="{% static 'css/workspace-v3.css' %}">
+  <script defer src="{% static 'js/workspace-v3.js' %}"></script>
+  <link rel="stylesheet" href="{% static 'css/workspace-pro.css' %}">
+  <script defer src="{% static 'js/workspace-pro.js' %}"></script>
+  <link rel="stylesheet" href="{% static 'css/enterprise.css' %}">
+  <script defer src="{% static 'js/enterprise.js' %}"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js" integrity="sha384-WyOxWvTyr1QaMPfiPJSv76iReVthorl5uWlFtZPyK0IEB0hGzo9y5Bp9mYanr8Bu" crossorigin="anonymous"></script>
+  <script defer src="{% static 'js/app.js' %}"></script>
+</head>
+<body>
+  <a class="sa-skip" href="#workspace-main">الانتقال إلى المحتوى</a>
+  <div class="app-shell">
+    {% if request.user.is_authenticated %}
+    <aside id="smartArchiveSidebar" class="sidebar offcanvas-lg offcanvas-end" tabindex="-1" aria-labelledby="smartArchiveSidebarLabel">
+      <div class="sidebar-brand-row">
+        <a class="brand" href="{% url 'dashboard' %}">
+          <span class="brand-mark"><i></i><b></b></span>
+          <span class="brand-copy"><strong id="smartArchiveSidebarLabel">SmartArchive</strong><small>DOCUMENT INTELLIGENCE</small></span>
+        </a>
+        <button type="button" class="btn-close btn-close-white d-lg-none sidebar-close" data-bs-dismiss="offcanvas" aria-label="إغلاق القائمة"></button>
+      </div>
+      <div class="workspace-label">مساحة العمل</div>
+      <nav class="main-nav">
+        <a href="{% url 'dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}"><span class="nav-icon">⌂</span><span>لوحة التحكم</span></a>
+        <a href="{% url 'upload_pdf' %}" class="{% if request.resolver_match.url_name == 'upload_pdf' %}active{% endif %}"><span class="nav-icon">＋</span><span>رفع ملفات</span></a>
+        <a href="{% url 'upload_list' %}" class="{% if request.resolver_match.url_name == 'upload_list' %}active{% endif %}"><span class="nav-icon">▣</span><span>سجل عمليات الرفع</span></a>
+        <a href="{% url 'document_list' %}" class="{% if request.resolver_match.url_name == 'document_list' %}active{% endif %}"><span class="nav-icon">▤</span><span>مكتبة المستندات</span></a>
+        <a href="{% url 'review_center' %}" class="{% if request.resolver_match.url_name == 'review_center' %}active{% endif %}"><span class="nav-icon">◈</span><span>مركز المراجعة والجودة</span></a>
+        <a href="{% url 'upload_trash' %}" class="{% if request.resolver_match.url_name == 'upload_trash' %}active{% endif %}"><span class="nav-icon">♲</span><span>سلة عمليات الرفع</span></a>
+        <a href="{% url 'document_list' %}?status=needs_review" class="{% if request.GET.status == 'needs_review' %}active{% endif %}"><span class="nav-icon">◷</span><span>قائمة المراجعة</span></a>
+      </nav>
+      <div class="sidebar-divider"></div>
+      <div class="workspace-label">النظام</div>
+      <nav class="main-nav">
+        <a href="{% url 'task_center' %}" class="{% if request.resolver_match.url_name == 'task_center' %}active{% endif %}"><span class="nav-icon">◷</span><span>مركز إدارة المهام</span></a>
+        <a href="{% url 'health' %}" target="_blank"><span class="nav-icon">⌁</span><span>حالة الخدمات</span><span class="nav-external">↗</span></a>
+        {% if request.user.is_staff %}<a href="/admin/"><span class="nav-icon">⚙</span><span>إدارة النظام</span></a>{% endif %}
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="security-note"><span class="security-icon">◆</span><div><strong>تخزين خاص وآمن</strong><small>ملفاتك لا تظهر للعامة</small></div></div>
+        <div class="user-profile"><span class="avatar">{{ request.user.username|first|upper }}</span><span class="user-meta"><strong>{{ request.user.get_full_name|default:request.user.username }}</strong><small>حساب مسجل</small></span><form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="logout-button" title="تسجيل الخروج" aria-label="تسجيل الخروج">↪</button></form></div>
+      </div>
+    </aside>
+    {% endif %}
+    <main id="workspace-main" class="main-content {% if not request.user.is_authenticated %}main-auth{% endif %}">
+      {% if request.user.is_authenticated %}
+      <header class="topbar">
+        <div class="topbar-heading"><span class="eyebrow">مساحة العمل / SmartArchive</span><div class="topbar-title">{% block page_heading %}نظرة عامة{% endblock %}</div></div>
+        <div class="topbar-actions"><a class="button button-primary enterprise-upload" href="{% url 'upload_pdf' %}">＋ رفع ملفات</a><button type="button" class="sa-theme" data-sa-theme-toggle aria-pressed="false">الوضع الليلي</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm d-lg-none sidebar-toggle" data-bs-toggle="offcanvas" data-bs-target="#smartArchiveSidebar" aria-controls="smartArchiveSidebar" aria-label="فتح القائمة">☰</button>
+          <a class="sa-theme" href="{% url 'health' %}" target="_blank" rel="noopener">حالة الخدمات</a><span class="topbar-date">{% now "l، d F Y" %}</span><a class="topbar-avatar" href="{% url 'dashboard' %}">{{ request.user.username|first|upper }}</a></div>
+      </header>
+      {% endif %}
+      {% if messages %}<div class="messages">{% for message in messages %}<div class="message {{ message.tags }} alert alert-{% if 'error' in message.tags %}danger{% elif 'success' in message.tags %}success{% elif 'warning' in message.tags %}warning{% else %}info{% endif %} alert-dismissible fade show" role="alert">{{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="إغلاق"></button></div>{% endfor %}</div>{% endif %}
+      {% block content %}{% endblock %}
+      <footer class="footer"><span class="footer-brand">SMARTARCHIVE</span><span>Secure Document Intelligence</span><span class="footer-version">PRIVATE WORKSPACE</span></footer>
+    </main>
+  </div>
+</body>
+</html>

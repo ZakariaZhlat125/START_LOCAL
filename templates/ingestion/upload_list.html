@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}سجل عمليات الرفع · SmartArchive{% endblock %}
+{% block page_heading %}سجل عمليات الرفع{% endblock %}
+{% block content %}
+<section class="page-intro">
+  <div>
+    <span class="panel-kicker">UPLOAD ARCHIVE / ADVANCED SEARCH</span>
+    <h1>سجل عمليات الرفع</h1>
+    <p>ابحث باسم الملف، وحدد تاريخ ووقت الرفع والحجم والحالة، ثم أدر ملفاتك بشكل فردي أو جماعي.</p>
+  </div>
+  <div class="intro-actions">
+    <a class="button button-quiet" href="{% url 'upload_trash' %}">♲ سلة عمليات الرفع</a>
+    <a class="button button-primary" href="{% url 'upload_pdf' %}">＋ رفع ملفات</a>
+  </div>
+</section>
+
+<section class="panel library-panel">
+  <div class="library-toolbar">
+    <div>
+      <h2>عمليات الرفع النشطة</h2>
+      <p>{{ total_uploads }} عملية مطابقة للفلاتر الحالية</p>
+    </div>
+    <span class="library-count">{{ page_obj.paginator.count }} <small>عملية</small></span>
+  </div>
+
+  <form method="get" class="advanced-filters upload-advanced-filters" id="upload-filter-form">
+    <label class="search-field upload-filter-search"><span>⌕</span><input name="q" value="{{ query }}" placeholder="ابحث باسم الملف أو جزء منه…" autocomplete="off"></label>
+    <label class="filter-control"><span>حالة المعالجة</span>
+      <select name="status">
+        <option value="">جميع الحالات</option>
+        {% for value,label in status_options %}<option value="{{ value }}" {% if status_filter == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="filter-control"><span>من تاريخ</span><input type="date" name="date_from" value="{{ date_from }}"></label>
+    <label class="filter-control"><span>إلى تاريخ</span><input type="date" name="date_to" value="{{ date_to }}"></label>
+    <label class="filter-control"><span>من وقت</span><input type="time" name="time_from" value="{{ time_from }}"></label>
+    <label class="filter-control"><span>إلى وقت</span><input type="time" name="time_to" value="{{ time_to }}"></label>
+    <label class="filter-control"><span>الحجم من (MB)</span><input type="number" name="min_mb" min="0" step="0.1" value="{{ min_mb }}" placeholder="مثال: 10"></label>
+    <label class="filter-control"><span>الحجم إلى (MB)</span><input type="number" name="max_mb" min="0" step="0.1" value="{{ max_mb }}" placeholder="مثال: 500"></label>
+    <label class="filter-control"><span>المستندات الناتجة</span>
+      <select name="has_documents">
+        <option value="">الكل</option>
+        <option value="yes" {% if has_documents == 'yes' %}selected{% endif %}>تحتوي مستندات</option>
+        <option value="no" {% if has_documents == 'no' %}selected{% endif %}>بدون مستندات</option>
+      </select>
+    </label>
+    <label class="filter-control"><span>ترتيب النتائج</span>
+      <select name="order">
+        <option value="newest" {% if order_filter == 'newest' %}selected{% endif %}>الأحدث أولًا</option>
+        <option value="oldest" {% if order_filter == 'oldest' %}selected{% endif %}>الأقدم أولًا</option>
+        <option value="name_asc" {% if order_filter == 'name_asc' %}selected{% endif %}>الاسم تصاعديًا</option>
+        <option value="name_desc" {% if order_filter == 'name_desc' %}selected{% endif %}>الاسم تنازليًا</option>
+        <option value="largest" {% if order_filter == 'largest' %}selected{% endif %}>الأكبر حجمًا</option>
+        <option value="smallest" {% if order_filter == 'smallest' %}selected{% endif %}>الأصغر حجمًا</option>
+        <option value="most_documents" {% if order_filter == 'most_documents' %}selected{% endif %}>الأكثر مستندات</option>
+      </select>
+    </label>
+    <div class="filter-actions">
+      <button class="button button-primary" type="submit">تطبيق الفلاتر</button>
+      <a class="clear-filters" href="{% url 'upload_list' %}">إعادة ضبط</a>
+    </div>
+  </form>
+
+  {% if page_obj.object_list %}
+  <form method="post" action="{% url 'download_selected_uploads_zip' %}" id="bulk-upload-actions-form" data-max-selected="{{ max_selected_uploads }}">
+    {% csrf_token %}
+    <div class="bulk-actions upload-bulk-actions">
+      <label><input type="checkbox" id="select-all-uploads"> تحديد ملفات الصفحة</label>
+      <span id="selected-upload-count" class="muted">المحدد: 0</span>
+      <div class="bulk-action-buttons">
+        <button class="button button-primary" type="submit">↓ تنزيل المحدد (ZIP)</button>
+        <button class="button button-danger" type="submit" formaction="{% url 'delete_selected_uploads' %}" data-action="trash">نقل المحدد إلى السلة</button>
+        <button class="button button-quiet" type="button" id="clear-upload-selection">إلغاء التحديد</button>
+      </div>
+    </div>
+  </form>
+  <div class="table-wrap">
+    <table class="data-table upload-record-table">
+      <thead><tr><th></th><th>#</th><th>اسم الملف</th><th>الحالة</th><th>الصفحات</th><th>المستندات</th><th>الحجم</th><th>تاريخ ووقت الرفع</th><th>إجراء</th></tr></thead>
+      <tbody>
+        {% for upload in page_obj %}
+        <tr>
+          <td><input type="checkbox" class="upload-select" name="upload_ids" value="{{ upload.pk }}" data-upload-id="{{ upload.pk }}" form="bulk-upload-actions-form"
+            {% if upload.status == 'queued' or upload.status == 'processing' %}disabled title="لا يمكن نقل عملية رفع أثناء المعالجة"{% endif %}></td>
+          <td class="number-cell">{{ forloop.counter0|add:page_obj.start_index }}</td>
+          <td><a class="row-title" href="{% url 'upload_detail' upload.pk %}">{{ upload.original_filename }}</a><small class="muted">Upload #{{ upload.pk }} · {{ upload.public_id|slice:":8" }}</small></td>
+          <td><span class="status-pill status-{{ upload.status }}">{{ upload.get_status_display }}</span></td>
+          <td class="number-cell">{{ upload.total_pages|default:"—" }}</td>
+          <td class="number-cell">{{ upload.active_document_count }}</td>
+          <td>{{ upload.file_size_bytes|filesizeformat }}</td>
+          <td><span class="date-main">{{ upload.created_at|date:"Y-m-d" }}</span><small class="muted date-time">{{ upload.created_at|date:"H:i:s" }}</small></td>
+          <td><div class="upload-row-actions"><a class="table-arrow" href="{% url 'upload_detail' upload.pk %}" aria-label="تفاصيل الرفع">←</a>
+            {% if upload.status != 'queued' and upload.status != 'processing' %}
+            <form method="post" action="{% url 'delete_upload' upload.pk %}" onsubmit="return confirm('سيتم نقل عملية الرفع وجميع مستنداتها التابعة إلى سلة المحذوفات. يمكنك استعادتها لاحقًا. هل تريد المتابعة؟');">{% csrf_token %}<button class="icon-danger-button" type="submit" title="نقل إلى السلة" aria-label="نقل إلى السلة">♲</button></form>
+            {% else %}<span class="muted" title="لا يمكن حذف مهمة نشطة">—</span>{% endif %}
+          </div></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="pagination pagination-pro">
+    {% if page_obj.has_previous %}<a href="?{{ filter_query }}{% if filter_query %}&{% endif %}page={{ page_obj.previous_page_number }}">السابق</a>{% endif %}
+    <span>صفحة <b>{{ page_obj.number }}</b> من {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}<a href="?{{ filter_query }}{% if filter_query %}&{% endif %}page={{ page_obj.next_page_number }}">التالي</a>{% endif %}
+  </div>
+  {% else %}
+  <div class="empty-state"><div class="empty-illustration">PDF</div><h3>لا توجد ملفات مطابقة</h3><p>غيّر كلمات البحث أو نطاق التاريخ والوقت أو أعد ضبط الفلاتر.</p><a class="button button-quiet" href="{% url 'upload_list' %}">عرض جميع الملفات</a></div>
+  {% endif %}
+</section>
+
+<script>
+(() => {
+  const form = document.getElementById("bulk-upload-actions-form");
+  if (!form) return;
+  const key = "smartarchive.bulk-upload-selection.v2.{{ request.user.pk }}";
+  const countNode = document.getElementById("selected-upload-count");
+  const selectAll = document.getElementById("select-all-uploads");
+  const clearButton = document.getElementById("clear-upload-selection");
+  const maxSelected = Number(form.dataset.maxSelected || 150);
+  const boxes = Array.from(document.querySelectorAll('.upload-select[form="bulk-upload-actions-form"]:not(:disabled)'));
+  let selected = new Set();
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || "[]");
+    if (Array.isArray(saved)) selected = new Set(saved.map(String).filter(v => /^\d+$/.test(v)));
+  } catch (_) { selected = new Set(); }
+  selected = new Set(Array.from(selected).slice(0, maxSelected));
+  const persist = () => sessionStorage.setItem(key, JSON.stringify(Array.from(selected)));
+  const refresh = () => {
+    boxes.forEach(box => { box.checked = selected.has(box.dataset.uploadId); });
+    countNode.textContent = `المحدد: ${selected.size} من ${maxSelected}`;
+    selectAll.checked = boxes.length > 0 && boxes.every(box => box.checked);
+    selectAll.indeterminate = boxes.some(box => box.checked) && !selectAll.checked;
+  };
+  boxes.forEach(box => box.addEventListener("change", () => {
+    const id = box.dataset.uploadId;
+    if (box.checked) {
+      if (!selected.has(id) && selected.size >= maxSelected) {
+        box.checked = false;
+        window.alert(`الحد الأقصى هو ${maxSelected} عملية رفع في العملية الواحدة.`);
+        return;
+      }
+      selected.add(id);
+    } else selected.delete(id);
+    persist(); refresh();
+  }));
+  selectAll.addEventListener("change", () => {
+    if (selectAll.checked) {
+      for (const box of boxes) {
+        if (selected.size >= maxSelected && !selected.has(box.dataset.uploadId)) break;
+        selected.add(box.dataset.uploadId);
+      }
+    } else boxes.forEach(box => selected.delete(box.dataset.uploadId));
+    persist(); refresh();
+  });
+  clearButton.addEventListener("click", () => { selected.clear(); persist(); refresh(); });
+  form.addEventListener("submit", event => {
+    if (selected.size === 0) {
+      event.preventDefault(); window.alert("حدد عملية رفع واحدة على الأقل."); return;
+    }
+    if (selected.size > maxSelected) {
+      event.preventDefault(); window.alert(`الحد الأقصى هو ${maxSelected} عملية رفع.`); return;
+    }
+    if (event.submitter?.dataset.action === "trash") {
+      const ok = window.confirm(`سيتم نقل ${selected.size} عملية رفع مع جميع مستنداتها التابعة إلى سلة المحذوفات. لن تُحذف الملفات نهائيًا ويمكن استعادتها. هل تريد المتابعة؟`);
+      if (!ok) { event.preventDefault(); return; }
+    }
+    form.querySelectorAll(".selection-hidden").forEach(node => node.remove());
+    selected.forEach(id => {
+      const input = document.createElement("input");
+      input.type = "hidden"; input.name = "upload_ids"; input.value = id; input.className = "selection-hidden";
+      form.appendChild(input);
+    });
+    sessionStorage.removeItem(key);
+  });
+  refresh();
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}سلة عمليات الرفع · SmartArchive{% endblock %}
+{% block page_heading %}سلة عمليات الرفع{% endblock %}
+{% block content %}
+<section class="page-intro">
+  <div><span class="panel-kicker">UPLOAD ARCHIVE / RECOVERY</span><h1>سلة عمليات الرفع</h1><p>تُنقل عملية الرفع مع جميع مستنداتها إلى السلة كوحدة واحدة. يمكنك استعادتها أو حذفها نهائيًا.</p></div>
+  <div class="intro-actions"><a class="button button-quiet" href="{% url 'upload_list' %}">العودة إلى سجل الرفع</a></div>
+</section>
+<section class="panel library-panel">
+  <div class="library-toolbar"><div><h2>عمليات الرفع المحذوفة</h2><p>{{ page_obj.paginator.count }} عملية في السلة</p></div><span class="library-count">{{ page_obj.paginator.count }} <small>عملية</small></span></div>
+  <form method="get" class="advanced-filters upload-trash-search"><label class="search-field"><span>⌕</span><input name="q" value="{{ query }}" placeholder="ابحث باسم الملف المحذوف…"></label><button class="button button-primary" type="submit">بحث</button><a class="clear-filters" href="{% url 'upload_trash' %}">إعادة ضبط</a></form>
+  {% if page_obj.object_list %}
+  <form method="post" action="{% url 'restore_selected_uploads' %}" id="upload-trash-bulk-form" data-max-selected="{{ max_selected_uploads }}">
+    {% csrf_token %}
+    <div class="bulk-actions upload-bulk-actions">
+      <label><input type="checkbox" id="select-all-trashed-uploads"> تحديد ملفات الصفحة</label>
+      <span id="selected-trashed-upload-count" class="muted">المحدد: 0</span>
+      <div class="bulk-action-buttons">
+        <button class="button button-primary" type="submit">استعادة المحدد</button>
+        <button class="button button-danger" type="submit" name="confirm_permanent" value="1" formaction="{% url 'permanently_delete_selected_uploads' %}" data-action="purge">حذف المحدد نهائيًا</button>
+        <button class="button button-quiet" type="button" id="clear-trashed-upload-selection">إلغاء التحديد</button>
+      </div>
+    </div>
+  </form>
+  <div class="table-wrap"><table class="data-table upload-record-table"><thead><tr><th></th><th>اسم الملف</th><th>الحالة</th><th>المستندات</th><th>الحجم</th><th>تاريخ الحذف</th><th>الإجراءات</th></tr></thead><tbody>
+    {% for upload in page_obj %}
+    <tr>
+      <td><input type="checkbox" class="trashed-upload-select" name="upload_ids" value="{{ upload.pk }}" data-upload-id="{{ upload.pk }}" form="upload-trash-bulk-form"></td>
+      <td><span class="row-title">{{ upload.original_filename }}</span><small class="muted">Upload #{{ upload.pk }} · {{ upload.public_id|slice:":8" }}</small></td>
+      <td><span class="status-pill status-{{ upload.status }}">{{ upload.get_status_display }}</span></td>
+      <td class="number-cell">{{ upload.document_count }}</td>
+      <td>{{ upload.file_size_bytes|filesizeformat }}</td>
+      <td><span class="date-main">{{ upload.deleted_at|date:"Y-m-d" }}</span><small class="muted date-time">{{ upload.deleted_at|date:"H:i:s" }}</small></td>
+      <td><div class="upload-row-actions">
+        <form method="post" action="{% url 'restore_upload' upload.pk %}">{% csrf_token %}<button class="button button-quiet button-small" type="submit">استعادة</button></form>
+        <form method="post" action="{% url 'permanently_delete_upload' upload.pk %}" onsubmit="return confirm('تحذير نهائي: سيتم حذف الملف الأصلي وجميع ملفات PDF الناتجة وسجلات المستندات المرتبطة نهائيًا. لا يمكن التراجع عن ذلك. هل تريد المتابعة؟');">{% csrf_token %}<button class="icon-danger-button" type="submit" name="confirm_permanent" value="1" title="حذف نهائيًا" aria-label="حذف نهائيًا">×</button></form>
+      </div></td>
+    </tr>
+    {% endfor %}
+  </tbody></table></div>
+  <div class="pagination pagination-pro">{% if page_obj.has_previous %}<a href="?{{ filter_query }}{% if filter_query %}&{% endif %}page={{ page_obj.previous_page_number }}">السابق</a>{% endif %}<span>صفحة <b>{{ page_obj.number }}</b> من {{ page_obj.paginator.num_pages }}</span>{% if page_obj.has_next %}<a href="?{{ filter_query }}{% if filter_query %}&{% endif %}page={{ page_obj.next_page_number }}">التالي</a>{% endif %}</div>
+  {% else %}<div class="empty-state"><div class="empty-illustration">♲</div><h3>سلة عمليات الرفع فارغة</h3><p>عمليات الرفع التي تنقلها إلى السلة ستظهر هنا ويمكن استعادتها.</p><a class="button button-quiet" href="{% url 'upload_list' %}">العودة إلى الأرشيف</a></div>{% endif %}
+</section>
+<script>
+(() => {
+  const form = document.getElementById("upload-trash-bulk-form"); if (!form) return;
+  const key = "smartarchive.upload-trash-selection.v1.{{ request.user.pk }}";
+  const countNode = document.getElementById("selected-trashed-upload-count");
+  const selectAll = document.getElementById("select-all-trashed-uploads");
+  const clearButton = document.getElementById("clear-trashed-upload-selection");
+  const maxSelected = Number(form.dataset.maxSelected || 150);
+  const boxes = Array.from(document.querySelectorAll('.trashed-upload-select[form="upload-trash-bulk-form"]'));
+  let selected = new Set();
+  try { const saved = JSON.parse(sessionStorage.getItem(key) || "[]"); if (Array.isArray(saved)) selected = new Set(saved.map(String).filter(v => /^\d+$/.test(v))); } catch (_) { selected = new Set(); }
+  selected = new Set(Array.from(selected).slice(0, maxSelected));
+  const persist = () => sessionStorage.setItem(key, JSON.stringify(Array.from(selected)));
+  const refresh = () => { boxes.forEach(box => box.checked = selected.has(box.dataset.uploadId)); countNode.textContent = `المحدد: ${selected.size} من ${maxSelected}`; selectAll.checked = boxes.length > 0 && boxes.every(box => box.checked); selectAll.indeterminate = boxes.some(box => box.checked) && !selectAll.checked; };
+  boxes.forEach(box => box.addEventListener("change", () => { const id = box.dataset.uploadId; if (box.checked) { if (!selected.has(id) && selected.size >= maxSelected) { box.checked = false; window.alert(`الحد الأقصى هو ${maxSelected} عملية.`); return; } selected.add(id); } else selected.delete(id); persist(); refresh(); }));
+  selectAll.addEventListener("change", () => { if (selectAll.checked) { for (const box of boxes) { if (selected.size >= maxSelected && !selected.has(box.dataset.uploadId)) break; selected.add(box.dataset.uploadId); } } else boxes.forEach(box => selected.delete(box.dataset.uploadId)); persist(); refresh(); });
+  clearButton.addEventListener("click", () => { selected.clear(); persist(); refresh(); });
+  form.addEventListener("submit", event => { if (!selected.size) { event.preventDefault(); window.alert("حدد عملية رفع واحدة على الأقل."); return; } if (selected.size > maxSelected) { event.preventDefault(); window.alert(`الحد الأقصى هو ${maxSelected} عملية.`); return; } if (event.submitter?.dataset.action === "purge" && !window.confirm(`تحذير نهائي: سيتم حذف ${selected.size} عملية رفع وجميع ملفات المصدر والمستندات الناتجة وسجلاتها نهائيًا. لا يمكن التراجع عن ذلك. هل تريد المتابعة؟`)) { event.preventDefault(); return; } form.querySelectorAll(".selection-hidden").forEach(node => node.remove()); selected.forEach(id => { const input = document.createElement("input"); input.type = "hidden"; input.name = "upload_ids"; input.value = id; input.className = "selection-hidden"; form.appendChild(input); }); sessionStorage.removeItem(key); });
+  refresh();
+})();
+</script>
+{% endblock %}

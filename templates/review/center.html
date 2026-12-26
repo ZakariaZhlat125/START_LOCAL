@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}مركز المراجعة والجودة · SmartArchive{% endblock %}
+{% block page_heading %}مركز المراجعة والجودة{% endblock %}
+{% block content %}
+<style>
+.rc-wrap{display:grid;gap:18px}.rc-intro{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;flex-wrap:wrap}.rc-intro h1{font-size:1.45rem;margin:0 0 7px}.rc-intro p{margin:0;color:var(--muted,#718096);max-width:850px;line-height:1.8}.rc-note{border:1px solid var(--border,#dce3ec);border-radius:14px;padding:13px 15px;background:var(--panel,#fff);font-size:.88rem;line-height:1.8}.rc-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.rc-stat{border:1px solid var(--border,#dce3ec);background:var(--panel,#fff);border-radius:14px;padding:15px;min-width:0}.rc-stat small{display:block;color:var(--muted,#718096);margin-bottom:8px}.rc-stat strong{font-size:1.45rem;display:block;font-variant-numeric:tabular-nums}.rc-stat span{color:var(--muted,#718096);font-size:.78rem}.rc-tabs{display:flex;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--border,#dce3ec);padding-bottom:10px}.rc-tabs a{padding:9px 14px;border:1px solid var(--border,#dce3ec);border-radius:10px;text-decoration:none;color:inherit}.rc-tabs a.active{background:var(--ink,#172337);color:white;border-color:var(--ink,#172337)}.rc-panel{border:1px solid var(--border,#dce3ec);border-radius:15px;background:var(--panel,#fff);padding:17px}.rc-filters{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:10px;align-items:end}.rc-filters label{display:grid;gap:6px;font-size:.82rem;color:var(--muted,#718096)}.rc-filters input,.rc-filters select{width:100%;min-height:42px;border:1px solid var(--border,#dce3ec);border-radius:9px;padding:8px 10px;background:var(--panel,#fff);color:inherit}.rc-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:9px 13px;border:1px solid var(--border,#dce3ec);border-radius:9px;text-decoration:none;background:var(--panel,#fff);color:inherit;font:inherit;cursor:pointer}.rc-btn.primary{background:var(--ink,#172337);color:#fff;border-color:var(--ink,#172337)}.rc-list{display:grid;gap:12px;margin-top:15px}.rc-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:15px;border:1px solid var(--border,#dce3ec);border-radius:13px}.rc-item h3{margin:0 0 5px;font-size:1rem}.rc-muted{color:var(--muted,#718096);font-size:.82rem;line-height:1.7}.rc-chips{display:flex;gap:7px;flex-wrap:wrap;margin:9px 0}.rc-chip{font-size:.75rem;border:1px solid var(--border,#dce3ec);border-radius:999px;padding:4px 8px}.rc-chip.high{border-color:#d78b75;color:#9a432b}.rc-evidence{display:flex;gap:8px;flex-wrap:wrap;margin-top:9px}.rc-candidate{background:var(--surface,#f5f7fa);border-radius:8px;padding:6px 9px;font-size:.79rem}.rc-actions{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.rc-empty{padding:30px;text-align:center;color:var(--muted,#718096)}.rc-grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}.rc-upload-list{display:grid;gap:8px}.rc-upload-row{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border,#dce3ec);padding:8px 0;font-size:.85rem}.rc-pager{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:15px}.rc-warn{border-inline-start:4px solid #c58a3d;padding:10px 13px;background:rgba(197,138,61,.08);border-radius:8px;font-size:.84rem;line-height:1.7}.rc-good{border-inline-start:4px solid #368a67;padding:10px 13px;background:rgba(54,138,103,.08);border-radius:8px;font-size:.84rem;line-height:1.7}
+@media(max-width:900px){.rc-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.rc-filters{grid-template-columns:1fr 1fr}.rc-grid2{grid-template-columns:1fr}}
+@media(max-width:560px){.rc-stats{grid-template-columns:1fr 1fr}.rc-item{grid-template-columns:1fr}.rc-filters{grid-template-columns:1fr}}
+</style>
+<div class="rc-wrap">
+  <section class="rc-intro">
+    <div>
+      <h1>مركز المراجعة والجودة</h1>
+      <p>رتّب المستندات التي تحتاج قرارًا بشريًا، وراقب أداء المعالجة، وقِس صحة التسمية التلقائية بعينة تحقق فعلية. لا يعتمد المركز رقمًا تلقائيًا ولا يغيّر قرارات OCR.</p>
+    </div>
+    <a class="rc-btn" href="{% url 'document_list' %}?status=needs_review">فتح المكتبة المفلترة ↗</a>
+  </section>
+
+  <div class="rc-note"><strong>مبدأ التشغيل:</strong> الدقة قبل السرعة. لا يتم تخفيض عتبات الثقة أو قبول رقم بسبب الأغلبية وحدها. السرعة تأتي من الكاش، والتوقف المبكر عند اتفاق مستقل كافٍ، وتحديد مرحلة الاختناق قبل تغيير عدد العمال.</div>
+
+  <section class="rc-stats">
+    <div class="rc-stat"><small>مستندات تنتظر المراجعة</small><strong>{{ queue_total }}</strong><span>بعد استبعاد الملفات التي ما زالت قيد المعالجة</span></div>
+    <div class="rc-stat"><small>تم التعرف تلقائيًا خلال 30 يومًا</small><strong>{{ recent_counts.identified|default:0 }}</strong><span>عدد الاعتمادات الآلية، وليس نسبة دقة مثبتة</span></div>
+    <div class="rc-stat"><small>تصحيحات رقمية في التعديلات اليدوية</small><strong>{{ correction_count }}</strong><span>من {{ manual_edit_count }} عملية تعديل يدوي</span></div>
+    <div class="rc-stat"><small>عينات تدقيق تلقائي غير مكتملة</small><strong>{{ sample_pending_count }}</strong><span>عينة مستقلة للتحقق من صحة التسمية</span></div>
+  </section>
+
+  <section class="rc-panel">
+    <h2 style="font-size:1rem;margin:0 0 12px">مؤشرات السرعة – آخر 30 يومًا</h2>
+    <div class="rc-stats">
+      <div class="rc-stat"><small>متوسط سرعة الصفحات</small><strong>{% if metrics.average_pages_per_second is not None %}{{ metrics.average_pages_per_second|floatformat:2 }}{% else %}—{% endif %}</strong><span>صفحة / ثانية لكل مهمة مكتملة</span></div>
+      <div class="rc-stat"><small>متوسط إنتاج المستندات</small><strong>{% if metrics.average_documents_per_minute is not None %}{{ metrics.average_documents_per_minute|floatformat:1 }}{% else %}—{% endif %}</strong><span>مستند / دقيقة لكل مهمة مكتملة</span></div>
+      <div class="rc-stat"><small>معدل استرجاع OCR من الكاش</small><strong>{% if metrics.ocr_cache_rate is not None %}{{ metrics.ocr_cache_rate|floatformat:1 }}٪{% else %}—{% endif %}</strong><span>{{ metrics.ocr_cache_hits }} نتيجة مخزنة من {{ metrics.ocr_attempts }} محاولة OCR جديدة</span></div>
+      <div class="rc-stat"><small>أكثر مرحلة استهلاكًا للوقت</small><strong style="font-size:1.1rem">{{ metrics.bottleneck_label }}</strong><span>استنادًا إلى متوسط المراحل المسجلة</span></div>
+    </div>
+    <p class="rc-muted" style="margin:10px 0 0">عدد المهام المقاسة: {{ metrics.jobs_count }}. هذه مؤشرات تشغيل وليست ضمانًا لزمن الملفات الجديدة؛ إعادة رفع ملف مطابق تستفيد من الكاش أكثر من أول معالجة.</p>
+  </section>
+
+  <nav class="rc-tabs">
+    <a href="{% url 'review_center' %}?tab=queue" class="{% if tab == 'queue' %}active{% endif %}">قائمة المراجعة ({{ queue_total }})</a>
+    <a href="{% url 'review_center' %}?tab=samples" class="{% if tab == 'samples' %}active{% endif %}">تدقيق عينات التسمية ({{ sample_pending_count }})</a>
+  </nav>
+
+  {% if tab == "queue" %}
+    <section class="rc-panel">
+      <form method="get" class="rc-filters">
+        <input type="hidden" name="tab" value="queue">
+        <label>بحث برقم المستند أو المورد أو اسم الملف<input type="search" name="q" value="{{ query }}" placeholder="اكتب رقمًا أو اسم ملف"></label>
+        <label>سبب المراجعة<select name="reason"><option value="">كل الأسباب</option>{% for value,label in reason_choices %}<option value="{{ value }}" {% if reason_filter == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label>رقم عملية الرفع<input name="upload" inputmode="numeric" value="{{ upload_filter }}" placeholder="اختياري"></label>
+        <button class="rc-btn primary" type="submit">تطبيق الفلاتر</button>
+      </form>
+      <div class="rc-muted" style="margin-top:12px">تُعرض التعارضات والتكرارات أولًا. استخدم صفحة المستند لمعاينة PDF وقراءات OCR واتخاذ القرار؛ لا توجد موافقة جماعية آلية.</div>
+      {% if page_obj.object_list %}
+        <div class="rc-list">
+          {% for document in page_obj %}
+            <article class="rc-item">
+              <div>
+                <h3>{{ document.display_name }} · {{ document.type_label }}</h3>
+                <div class="rc-muted">{{ document.upload.original_filename }} · الرفع #{{ document.upload_id }} · المستند {{ document.ordinal }} · الصفحات {{ document.start_page }}–{{ document.end_page }}</div>
+                <div class="rc-chips">
+                  <span class="rc-chip {% if document.review_reason == 'conflicting_candidates' or document.review_reason == 'duplicate_number_in_upload' %}high{% endif %}">{{ document.review_reason_display }}</span>
+                  <span class="rc-chip">{{ document.number_candidates.count }} مرشح OCR</span>
+                  <span class="rc-chip">{{ document.ocr_runs.count }} تشغيل OCR</span>
+                  <span class="rc-chip">الثقة: {% if document.confidence is not None %}{{ document.confidence|floatformat:0 }}٪{% else %}غير متاحة{% endif %}</span>
+                </div>
+                {% if document.number_candidates.all %}
+                  <div class="rc-evidence">
+                    {% for candidate in document.number_candidates.all|slice:":5" %}
+                      <span class="rc-candidate"><strong>{{ candidate.value }}</strong> · {{ candidate.get_source_display }} · {% if candidate.confidence is not None %}{{ candidate.confidence|floatformat:0 }}٪{% else %}—{% endif %}</span>
+                    {% endfor %}
+                  </div>
+                {% endif %}
+              </div>
+              <div class="rc-actions">
+                <a class="rc-btn primary" href="{% url 'document_detail' document.id %}">مراجعة الأدلة والـ PDF</a>
+              </div>
+            </article>
+          {% endfor %}
+        </div>
+        <div class="rc-pager">
+          <span class="rc-muted">صفحة {{ page_obj.number }} من {{ page_obj.paginator.num_pages }}</span>
+          <div class="rc-actions">
+            {% if page_obj.has_previous %}<a class="rc-btn" href="?tab=queue&q={{ query|urlencode }}&reason={{ reason_filter|urlencode }}&upload={{ upload_filter }}&page={{ page_obj.previous_page_number }}">السابق</a>{% endif %}
+            {% if page_obj.has_next %}<a class="rc-btn" href="?tab=queue&q={{ query|urlencode }}&reason={{ reason_filter|urlencode }}&upload={{ upload_filter }}&page={{ page_obj.next_page_number }}">التالي</a>{% endif %}
+          </div>
+        </div>
+      {% else %}<div class="rc-empty">لا توجد مستندات مطابقة للفلاتر الحالية.</div>{% endif %}
+    </section>
+
+    <section class="rc-panel">
+      <h2 style="font-size:1rem;margin:0 0 8px">الملفات ذات أكبر عدد من المستندات المعلقة</h2>
+      {% if upload_groups %}<div class="rc-upload-list">{% for item in upload_groups %}<div class="rc-upload-row"><a href="{% url 'review_center' %}?upload={{ item.upload_id }}">{{ item.upload__original_filename }} · #{{ item.upload_id }}</a><strong>{{ item.pending_count }}</strong></div>{% endfor %}</div>{% else %}<p class="rc-muted">لا توجد ملفات متراكمة للمراجعة.</p>{% endif %}
+    </section>
+  {% else %}
+    <section class="rc-panel">
+      <div class="rc-warn">هذه عينة رقابية من مستندات اعتمدها النظام تلقائيًا. افتح PDF وافحص الرقم بصريًا قبل التأكيد. لا تعتبر درجة OCR وحدها احتمالًا إحصائيًا لصحة الرقم.</div>
+      <p class="rc-muted">لتوليد عينة جديدة استخدم الأمر الموضح في دليل التحديث. اختيار العينة لا يغيّر اسم المستند أو حالة اعتماده.</p>
+      {% if sample_rows %}
+        <div class="rc-list">
+          {% for row in sample_rows %}
+            <article class="rc-item">
+              <div>
+                <h3>{{ row.document.display_name }} · {{ row.document.type_label }}</h3>
+                <div class="rc-muted">{{ row.document.upload.original_filename }} · الرفع #{{ row.document.upload_id }} · المستند {{ row.document.ordinal }} · تم اختيار العينة {{ row.sample_event.created_at|date:"Y-m-d H:i" }}</div>
+                <div class="rc-chips"><span class="rc-chip">الرقم المعتمد: <strong>{{ row.document.document_number }}</strong></span><span class="rc-chip">الثقة المسجلة: {% if row.document.confidence is not None %}{{ row.document.confidence|floatformat:0 }}٪{% else %}غير متاحة{% endif %}</span></div>
+                <div class="rc-muted">افتح المستند لمقارنة الرقم مع الصفحة وقراءات OCR. عند اكتشاف اختلاف، صحّح الرقم من صفحة المستند بدل تأكيده.</div>
+              </div>
+              <div class="rc-actions" style="align-content:center">
+                <a class="rc-btn" href="{% url 'document_detail' row.document.id %}">فتح PDF والأدلة</a>
+                <form method="post" action="{% url 'confirm_precision_sample' row.document.id %}">{% csrf_token %}<button class="rc-btn primary" type="submit">تأكيد صحة الرقم بعد الفحص</button></form>
+              </div>
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}<div class="rc-empty">لا توجد عينات معلقة. أنشئ عينة من المستندات المعتمدة تلقائيًا باستخدام أمر التدقيق.</div>{% endif %}
+      <div class="rc-grid2" style="margin-top:18px">
+        <div class="rc-good">عينات تمت مراجعتها: {{ sample_counts.completed }} من {{ sample_counts.total }} · أرقام تطابقت بعد الفحص: {% if sample_counts.agreement_rate is not None %}{{ sample_counts.agreement_rate|floatformat:1 }}٪{% else %}لا توجد عينة مكتملة{% endif %}</div>
+        <div class="rc-warn">تصحيحات رقمية: {{ sample_counts.corrected }} · مجال الثقة التقريبي 95٪: {% if sample_counts.wilson_low is not None %}{{ sample_counts.wilson_low|floatformat:1 }}٪–{{ sample_counts.wilson_high|floatformat:1 }}٪{% else %}يظهر بعد مراجعة عينات{% endif %}. المجال واسع عمدًا عندما تكون العينة صغيرة؛ لا تعمم النتيجة قبل تكوين عينة ممثلة وكافية.</div>
+      </div>
+    </section>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}رفع الملفات · SmartArchive{% endblock %}
+{% block page_heading %}استقبال الملفات{% endblock %}
+{% block content %}
+<section class="page-intro"><div><span class="panel-kicker">BATCH INGESTION</span><h1>استقبال دفعة جديدة</h1><p>ارفع ملفًا واحدًا أو مجموعة ملفات PDF؛ لكل ملف مهمة معالجة مستقلة ضمن نفس الدفعة.</p></div><a class="button button-quiet" href="{% url 'dashboard' %}">العودة للوحة التحكم</a></section>
+<div class="enterprise-steps" aria-label="مراحل رفع الملفات"><span><b>1</b> اختيار ملفات PDF</span><span><b>2</b> إعداد صفحة الفصل</span><span><b>3</b> بدء المعالجة</span></div><div class="upload-layout upload-layout-pro">
+  <section class="panel upload-panel upload-panel-pro">
+    <div class="upload-symbol">↑</div><div class="upload-title"><h2>اسحب الملفات وأفلتها هنا</h2><p>أو اختر ملفات من جهازك للبدء</p></div>
+    <form method="post" enctype="multipart/form-data" class="form-stack" id="upload-form" data-duplicate-check-url="{% url 'check_duplicate_upload_names' %}">{% csrf_token %}
+      <label class="file-drop-zone" id="file-drop-zone" for="id_source_files"><span class="drop-icon">PDF</span><strong>تحديد ملفات PDF</strong><span>يمكنك تحديد عدة ملفات في المرة نفسها</span><input id="id_source_files" type="file" name="source_files" accept="application/pdf,.pdf" multiple required></label>
+      <div class="selected-files" id="selected-files" hidden><div class="selected-files-head"><strong>الملفات المحددة</strong><span id="selected-count">0 ملف</span></div><ul id="selected-file-list"></ul><div class="selected-total" id="selected-total"></div></div>
+      <section class="upload-duplicate-warning" id="duplicate-warning" role="alert" aria-live="polite" {% if not duplicate_uploads %}hidden{% endif %}>
+        <strong id="duplicate-warning-title">تنبيه: توجد أسماء ملفات مكررة</strong>
+        <p id="duplicate-warning-summary">عُثر على أسماء سبق حفظها في أرشيفك أو تكررت داخل الدفعة الحالية. لن يبدأ الرفع قبل مراجعتك وتأكيدك.</p>
+        <ul id="duplicate-warning-list">
+          {% for duplicate in duplicate_uploads %}
+            <li><strong>{{ duplicate.name }}</strong><span>{% if duplicate.previously_uploaded %}موجود في الأرشيف من قبل{% endif %}{% if duplicate.selected_count > 1 %} · مكرر داخل الاختيار الحالي ({{ duplicate.selected_count }} ملفات){% endif %}</span></li>
+          {% endfor %}
+        </ul>
+        <label class="duplicate-confirm-label" id="duplicate-confirm-label" {% if not duplicate_uploads %}hidden{% endif %}>
+          <input type="checkbox" id="confirm-duplicate-upload" name="confirm_duplicate_upload" value="1">
+          <span>أؤكد أنني راجعت الأسماء وأرغب في رفع هذه الملفات كنسخ منفصلة.</span>
+        </label>
+      </section>
+      <fieldset class="separator-mode-fieldset">
+        <legend>طريقة تقسيم ملفات الدفعة</legend>
+        <div class="separator-mode-options">
+          {% for radio in form.separator_mode %}
+          <label class="separator-mode-option">{{ radio.tag }}<span>{{ radio.choice_label }}</span></label>
+          {% endfor %}
+        </div>
+        <small class="muted">عند اختيار ملف لكل باركود، تُحفظ صفحة الإيصال ويُزال الرمز فقط. تُستبعد أوراق الفصل المستقلة وتُحفظ الصفحات غير المحسومة للمراجعة.</small>
+      </fieldset>
+      <label class="separator-barcode-field">باركود صفحة الفصل
+        {{ form.separator_barcode }}
+        <small class="muted">القيمة الافتراضية: <b class="ltr">{{ default_separator_barcode|default:"غير محددة" }}</b>. اترك الحقل فارغًا لاستخدام الافتراضي.</small>
+        {% for error in form.separator_barcode.errors %}<span class="form-error">{{ error }}</span>{% endfor %}
+      </label>
+      {% for error in form.source_files.errors %}<div class="form-error">{{ error }}</div>{% endfor %}
+      {% if form.non_field_errors %}{% for error in form.non_field_errors %}<div class="form-error">{{ error }}</div>{% endfor %}{% endif %}
+      {% if duplicate_uploads %}{{ duplicate_uploads|json_script:"server-duplicate-data" }}{% endif %}
+      <div class="upload-limits"><span>حد الملف الواحد <b>{{ max_upload_size_mb }} MB</b></span><span>حتى <b>{{ max_batch_files }} ملف</b> في الدفعة</span><span>حد الدفعة <b>{{ max_batch_size_mb }} MB</b></span></div>
+      <button class="button button-primary button-wide upload-submit" type="submit"><span>↑</span> رفع الملفات وبدء المعالجة</button>
+    </form>
+    <div class="upload-security"><span>◆</span> تُخزّن الملفات في مساحة خاصة ولا يتم نشر روابطها للعامة.</div>
+  </section>
+  <aside class="upload-aside">
+    <section class="panel process-panel"><span class="panel-kicker">PROCESS PIPELINE</span><h3>رحلة المستند داخل النظام</h3><ol class="step-list step-list-pro"><li><b>فحص الملف وبصمته</b><span>التحقق من سلامة PDF وحساب SHA-256 وعدد الصفحات.</span></li><li><b>اكتشاف صفحات الفصل</b><span>قراءة الباركود بدقة منخفضة مع إعادة فحص انتقائية.</span></li><li><b>تقسيم آمن وحفظ ذري</b><span>التحقق من عدد صفحات كل جزء قبل اعتماده.</span></li><li><b>تصنيف واستخراج ذكي</b><span>تمييز القيود والمبيعات والمشتريات والمردودات.</span></li><li><b>مراجعة مبنية على الدليل</b><span>تسجيل قراءات OCR ومنع اعتماد الرقم عند التعارض.</span></li></ol></section>
+    <section class="panel quality-card"><div class="quality-icon">◎</div><div><strong>الدقة قبل السرعة</strong><p>المستند غير المؤكد يُحفظ للمراجعة؛ لا يتم اختراع رقم لإكمال المعالجة.</p></div></section>
+  </aside>
+</div>
+{% endblock %}

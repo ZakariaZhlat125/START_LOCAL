@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}تعديل صفحات PDF · {{ document.display_name }}{% endblock %}
+{% block page_heading %}تعديل صفحات المستند{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/pdf-page-editor.css' %}">
+<section class="page-intro"><div><h1>تعديل صفحات PDF</h1><p>{{ document.display_name }} · {{ document.upload.original_filename }}</p></div><a class="button button-quiet" href="{% url 'document_detail' document.id %}">العودة إلى المستند</a></section>
+{% if messages %}<div aria-live="polite">{% for message in messages %}<div class="panel">{{ message }}</div>{% endfor %}</div>{% endif %}
+{% if blocked %}
+<section class="panel"><p>{{ blocked }}</p></section>
+{% else %}
+<p class="sa-pdf-notice">تحذف هذه الأداة الصفحات من نسخة المستند الناتجة فقط. اختر صفحة الفصل بعد معاينتها، ثم احفظ. سيبقى ملف الرفع ونسخة PDF السابقة محفوظين.</p>
+<section class="sa-pdf-editor" id="sa-pdf-editor" data-count="{{ page_total }}" data-version="{{ version }}" data-page-url="{% url 'document_page_image' document.id 1 %}">
+  <aside class="panel sa-pdf-pages"><div class="sa-pdf-title"><h2>الصفحات</h2><span id="sa-page-count">{{ page_total }}</span></div>
+  <ol id="sa-pages" class="sa-pdf-page-list" aria-label="صفحات المستند"></ol>
+  <p class="muted">أرقام الصفحات المعروضة تخص النسخة الحالية، لا ملف الرفع الكامل.</p></aside>
+  <section class="panel sa-pdf-workspace">
+    <div class="sa-pdf-title"><h2 id="sa-page-label">صفحة 1</h2><div class="sa-pdf-nav"><button type="button" class="button button-quiet" id="sa-prev">السابق</button><button type="button" class="button button-quiet" id="sa-next">التالي</button></div></div>
+    <div class="sa-pdf-toolbar">
+      <button class="button button-quiet" id="sa-rotate-left" type="button">↶ تدوير يسار</button>
+      <button class="button button-quiet" id="sa-rotate-right" type="button">↷ تدوير يمين</button>
+      <button class="button button-quiet" id="sa-move-prev" type="button">↑ تقديم</button>
+      <button class="button button-quiet" id="sa-move-next" type="button">↓ تأخير</button>
+      <button class="button button-danger" id="sa-remove" type="button">حذف الصفحة</button>
+      <button class="button button-quiet" id="sa-undo" type="button">تراجع</button>
+    </div>
+    <div id="sa-preview" class="sa-pdf-canvas"><img id="sa-page-image" alt="معاينة صفحة PDF"><p id="sa-preview-status" role="status"></p></div>
+    <p id="sa-change-status" class="muted" role="status"></p>
+    <div class="sa-pdf-footer">
+      <form method="post" id="sa-save-form">{% csrf_token %}<input type="hidden" name="action" value="save"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="confirm" value="YES"><input type="hidden" name="plan" id="sa-plan"><button class="button button-primary" type="submit" id="sa-save" disabled>حفظ صفحات PDF</button></form>
+      <button type="button" class="button button-quiet" id="sa-reset">إلغاء التعديلات غير المحفوظة</button>
+      {% if can_restore %}<form method="post" id="sa-restore-form">{% csrf_token %}<input type="hidden" name="action" value="restore"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="confirm" value="YES"><button class="button button-quiet" type="submit">استعادة النسخة السابقة</button></form>{% endif %}
+    </div>
+  </section>
+</section>
+<noscript><p>يلزم تشغيل JavaScript لاستخدام محرر الصفحات.</p></noscript>
+<script defer src="{% static 'js/pdf-page-editor.js' %}"></script>
+{% endif %}
+{% endblock %}
