@@ -6,6 +6,8 @@ import pymupdf as fitz
 import zxingcpp
 from PIL import Image, ImageOps
 
+from engines.barcode.decoder import read_barcodes
+
 
 def _linear_regions(image):
     # Repeated horizontal transitions at the same x on separated rows
@@ -36,7 +38,7 @@ def _decode_crop(crop):
             (crop.width * 4, crop.height * 4), Image.Resampling.BICUBIC
         )
         for variant in (enlarged, enlarged.point(lambda v: 255 if v > 140 else 0)):
-            hits = zxingcpp.read_barcodes(variant)
+            hits = read_barcodes(variant)
             # A single physical symbol can yield contradictory one-row reads.
             reliable = [hit for hit in hits if _bounds(hit).height >= 3]
             if reliable:
@@ -106,7 +108,7 @@ def _confirmed_databar(image, hit, area):
     box = (area + (-12, -12, 12, 12)) & fitz.Rect(0, 0, *image.size)
     crop = image.crop(tuple(box.irect))
     resized = crop.resize((round(crop.width * 1.3), round(crop.height * 1.3)))
-    return any(other.bytes == hit.bytes for other in zxingcpp.read_barcodes(resized, formats=hit.format))
+    return any(other.bytes == hit.bytes for other in read_barcodes(resized, formats=hit.format))
 
 
 def _retry_qr(image, hit, area):
@@ -114,7 +116,7 @@ def _retry_qr(image, hit, area):
     crop = image.crop(tuple(box.irect)).convert("L")
     for threshold in (140, 110, 170):
         binary = crop.point(lambda v: 255 if v > threshold else 0)
-        for result in zxingcpp.read_barcodes(binary, formats=hit.format):
+        for result in read_barcodes(binary, formats=hit.format):
             return result
     return None
 
@@ -157,7 +159,7 @@ def locate_symbols(page, max_pixels):
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
     image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     hits = []
-    for hit in zxingcpp.read_barcodes(image, return_errors=True):
+    for hit in read_barcodes(image, return_errors=True):
         area = _bounds(hit)
         if not hit.valid:
             if hit.format != zxingcpp.BarcodeFormat.QRCode or "Checksum" not in str(hit.error):
@@ -172,7 +174,7 @@ def locate_symbols(page, max_pixels):
                 clip = (area + (-15, -15, 15, 15)) * fitz.Matrix(1 / scale, 1 / scale)
                 detail = page.get_pixmap(matrix=fitz.Matrix(scale * 1.5, scale * 1.5),
                                          clip=clip, colorspace=fitz.csGRAY)
-                variants = zxingcpp.read_barcodes(
+                variants = read_barcodes(
                     Image.frombytes("L", (detail.width, detail.height), detail.samples),
                     formats=hit.format, return_errors=True,
                 )
@@ -191,7 +193,7 @@ def locate_symbols(page, max_pixels):
             clip = fitz.Rect(region) * fitz.Matrix(1 / scale, 1 / scale)
             detail = page.get_pixmap(matrix=fitz.Matrix(scale * 2, scale * 2), clip=clip,
                                      colorspace=fitz.csGRAY, alpha=False)
-            recovered = zxingcpp.read_barcodes(Image.frombytes("L", (detail.width, detail.height), detail.samples))
+            recovered = read_barcodes(Image.frombytes("L", (detail.width, detail.height), detail.samples))
             factor = 2
         for hit in recovered:
             rect = _bounds(hit, region[0], region[1], factor)

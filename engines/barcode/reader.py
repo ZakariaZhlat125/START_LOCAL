@@ -11,10 +11,10 @@ from typing import Callable
 
 import numpy as np
 import pymupdf as fitz
-import zxingcpp
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from apps.ingestion.constants import ANY_BARCODE_MODE
+from engines.barcode.decoder import read_barcodes
 from engines.barcode.invoices import locate_symbols
 from engines.pdf.renderer import render_page_image
 
@@ -156,6 +156,46 @@ def _barcode_position_summary(result) -> dict[str, float] | None:
     }
 
 
+def _decode_worn_print(gray: Image.Image) -> list:
+    """Second reading for a separator whose worn ink left white specks in its bars.
+
+    Only for pages that already look like a separator. Smoothing fills the
+    specks; the value must still match exactly to be used as a separator.
+    """
+    smoothed = gray.filter(ImageFilter.GaussianBlur(1))
+    try:
+        return list(read_barcodes(np.asarray(smoothed, dtype=np.uint8)))
+    finally:
+        smoothed.close()
+
+
+def _merge_symbol_fragments(hits: list[dict]) -> list[dict]:
+    """Join readings of one worn linear symbol reported as stacked slices."""
+    merged: list[dict] = []
+    for hit in hits:
+        box = hit["position"]
+        for other in merged:
+            seen = other["position"]
+            if not box or not seen or hit["format"] != other["format"]:
+                continue
+            width = max(box["right"], seen["right"]) - min(box["left"], seen["left"])
+            shared = min(box["right"], seen["right"]) - max(box["left"], seen["left"])
+            gap = max(box["top"], seen["top"]) - min(box["bottom"], seen["bottom"])
+            if width > 0 and shared >= width * 0.9 and gap <= width * 0.3:
+                break
+        else:
+            merged.append(hit)
+    return merged
+
+
+def _target_hits(results, normalized_target: str) -> list[dict]:
+    return [
+        {"format": _format_key(result), "position": _barcode_position_summary(result)}
+        for result in results
+        if normalize_barcode_value(getattr(result, "text", "")) == normalized_target
+    ]
+
+
 def inspect_separator_page(
     page, target: str, dpi: int, max_pixels: int,
 ) -> tuple[bool, dict]:
@@ -172,18 +212,14 @@ def inspect_separator_page(
     try:
         gray = image.convert("L")
         try:
-            results = zxingcpp.read_barcodes(np.asarray(gray, dtype=np.uint8))
+            results = read_barcodes(np.asarray(gray, dtype=np.uint8))
             sparse = _sparse_page_metrics(gray)
+            hits = _merge_symbol_fragments(_target_hits(results, normalized_target))
+            if not hits and sparse["sparse_linear_signature"]:
+                results = _decode_worn_print(gray)
+                hits = _merge_symbol_fragments(_target_hits(results, normalized_target))
         finally:
             gray.close()
-        hits = []
-        for result in results:
-            value = normalize_barcode_value(getattr(result, "text", ""))
-            if value == normalized_target:
-                hits.append({
-                    "format": _format_key(result),
-                    "position": _barcode_position_summary(result),
-                })
     finally:
         image.close()
 
@@ -230,15 +266,17 @@ def scan_page_barcodes(page, dpi: int, max_pixels: int) -> tuple[list[str], bool
         gray = image.convert("L")
         try:
             array = np.asarray(gray, dtype=np.uint8)
-            results = zxingcpp.read_barcodes(array)
+            results = read_barcodes(array)
+            # Reuse the grayscale image already prepared for ZXing; this avoids
+            # a second color conversion for every scanned page.
+            retry_candidate = bool(_sparse_page_metrics(gray)["sparse_linear_signature"])
+            if not results and retry_candidate:
+                results = _decode_worn_print(gray)
             values: list[str] = []
             for result in results:
                 value = normalize_barcode_value(getattr(result, "text", ""))
                 if value and value not in values:
                     values.append(value)
-            # Reuse the grayscale image already prepared for ZXing; this avoids
-            # a second color conversion for every scanned page.
-            retry_candidate = bool(_sparse_page_metrics(gray)["sparse_linear_signature"])
         finally:
             gray.close()
         return values, retry_candidate

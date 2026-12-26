@@ -66,7 +66,7 @@ class BarcodeSeparatorVerificationTests(unittest.TestCase):
     def test_exact_code128_on_sparse_page_is_separator(self):
         image = sparse_divider_image()
         with patch.object(reader, "render_page_image", return_value=image.copy()), patch.object(
-            reader.zxingcpp, "read_barcodes", return_value=[FakeBarcode("0000111222", "BarcodeFormat.Code128")]
+            reader, "read_barcodes", return_value=[FakeBarcode("0000111222", "BarcodeFormat.Code128")]
         ):
             accepted, details = reader.inspect_separator_page(object(), "0000111222", 190, 9_000_000)
         image.close()
@@ -76,7 +76,7 @@ class BarcodeSeparatorVerificationTests(unittest.TestCase):
     def test_qr_code_with_same_value_is_not_a_divider(self):
         image = sparse_divider_image()
         with patch.object(reader, "render_page_image", return_value=image.copy()), patch.object(
-            reader.zxingcpp, "read_barcodes", return_value=[FakeBarcode("0000111222", "BarcodeFormat.QRCode")]
+            reader, "read_barcodes", return_value=[FakeBarcode("0000111222", "BarcodeFormat.QRCode")]
         ):
             accepted, details = reader.inspect_separator_page(object(), "0000111222", 190, 9_000_000)
         image.close()
@@ -86,7 +86,7 @@ class BarcodeSeparatorVerificationTests(unittest.TestCase):
     def test_code128_on_dense_invoice_page_is_not_a_divider(self):
         image = dense_invoice_image()
         with patch.object(reader, "render_page_image", return_value=image.copy()), patch.object(
-            reader.zxingcpp, "read_barcodes", return_value=[FakeBarcode("0000111222", "BarcodeFormat.Code128")]
+            reader, "read_barcodes", return_value=[FakeBarcode("0000111222", "BarcodeFormat.Code128")]
         ):
             accepted, details = reader.inspect_separator_page(object(), "0000111222", 190, 9_000_000)
         image.close()
@@ -96,7 +96,7 @@ class BarcodeSeparatorVerificationTests(unittest.TestCase):
     def test_missing_exact_target_is_not_separator(self):
         image = sparse_divider_image()
         with patch.object(reader, "render_page_image", return_value=image.copy()), patch.object(
-            reader.zxingcpp, "read_barcodes", return_value=[FakeBarcode("123456", "BarcodeFormat.Code128")]
+            reader, "read_barcodes", return_value=[FakeBarcode("123456", "BarcodeFormat.Code128")]
         ):
             accepted, details = reader.inspect_separator_page(object(), "0000111222", 190, 9_000_000)
         image.close()
