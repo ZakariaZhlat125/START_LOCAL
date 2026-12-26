@@ -7,6 +7,27 @@ import pymupdf as fitz
 from PIL import Image, ImageOps
 
 
+def _decode_scan(document, xref: int) -> Image.Image | None:
+    """Decode an embedded scan; black-and-white scans stay single-channel.
+
+    extract_image() re-encodes CCITT/JBIG2 scans as PNG only for Pillow to
+    decode them again. Reading the bitmap directly yields the same pixels.
+    """
+    info = document.xref_get_key(xref, "Filter")[1]
+    if "CCITTFaxDecode" in info or "JBIG2Decode" in info:
+        pix = fitz.Pixmap(document, xref)
+        if pix.n == 1 and not pix.alpha:
+            return Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    extracted = document.extract_image(xref)
+    if not extracted or not extracted.get("image"):
+        return None
+    image = Image.open(io.BytesIO(extracted["image"]))
+    image = ImageOps.exif_transpose(image)
+    image.load()
+    # Gray resizing is only pixel-identical to RGB for single-channel sources.
+    return image.convert("L" if image.mode in {"1", "L"} else "RGB")
+
+
 def _embedded_full_page_image(page: fitz.Page) -> Image.Image | None:
     """Return the original scan when it is a single, axis-aligned full-page image.
 
@@ -33,17 +54,20 @@ def _embedded_full_page_image(page: fitz.Page) -> Image.Image | None:
             return None
         if transform.a <= 0 or transform.d <= 0:
             return None
-        extracted = page.parent.extract_image(xref)
-        if not extracted or not extracted.get("image"):
-            return None
-        image = Image.open(io.BytesIO(extracted["image"]))
-        image = ImageOps.exif_transpose(image)
-        image.load()
+        # Retries at other DPIs use the same page object: decode the scan once.
+        cached = getattr(page, "_sa_decoded_scan", None)
+        if cached is not None and cached[0] == xref:
+            image = cached[1]
+        else:
+            image = _decode_scan(page.parent, xref)
+            if image is None:
+                return None
+            page._sa_decoded_scan = (xref, image)
         expected_ratio = page_rect.width / max(page_rect.height, 1.0)
         actual_ratio = image.width / max(image.height, 1)
         if abs(expected_ratio - actual_ratio) > max(0.025, expected_ratio * 0.025):
             return None
-        return image.convert("RGB")
+        return image
     except Exception:
         # PDF image dictionaries and transform details vary across producers.
         # A render fallback is preferable to failing a document job.
@@ -69,7 +93,10 @@ def render_page_image(page: fitz.Page, dpi: int, max_pixels: int, *, prefer_embe
     if prefer_embedded:
         embedded = _embedded_full_page_image(page)
         if embedded is not None:
-            return _fit_image_to_dpi(embedded, page, dpi, max_pixels)
+            fitted = _fit_image_to_dpi(embedded, page, dpi, max_pixels)
+            # Always a new RGB image: callers close it, the decoded scan is shared.
+            return fitted.convert("RGB") if fitted.mode != "RGB" else (
+                fitted.copy() if fitted is embedded else fitted)
 
     rect = page.rect
     requested_scale = dpi / 72.0

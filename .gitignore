@@ -4,6 +4,7 @@
 *.env
 local.json
 compose.json
+/.sa_resource_policy.json
 *.pem
 *.key
 *.pfx
