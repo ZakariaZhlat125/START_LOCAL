@@ -48,7 +48,7 @@ class UploadForm(forms.Form):
             ("barcode", "تقسيم الملف عند باركود الفاصل"),
             ("single_document", "كل ملف PDF مستند واحد — دون البحث عن فاصل"),
         ),
-        initial="any_barcode",
+        initial="barcode",
         required=True,
         widget=forms.RadioSelect(attrs={"class": "form-check-input"}),
     )

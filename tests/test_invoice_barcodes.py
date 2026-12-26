@@ -262,7 +262,7 @@ class InvoiceUploadTests(TestCase):
         self.assertEqual(len(report["phase_metrics"]["resource_ocr_batches"]), 2)
 
     def test_upload_and_saved_receipts(self):
-        self.assertEqual(UploadForm()["separator_mode"].value(), "any_barcode")
+        self.assertEqual(UploadForm()["separator_mode"].value(), "barcode")
         with fitz.open() as pdf:
             stamp(pdf.new_page(), "begin")
             pdf.new_page().insert_text((30, 50), "Attachment")
