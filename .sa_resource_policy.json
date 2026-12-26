@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "mode": "custom",
+  "custom": {
+    "barcode": 4,
+    "ocr": 4
+  }
+}
