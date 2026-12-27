@@ -1,8 +1,11 @@
 """Cooperative cancellation. No process killing or source-file deletion."""
+from datetime import timedelta
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from apps.ingestion.models import ProcessingJob, Upload
 from apps.audit.models import AuditEvent
+from .task_state import STALE_SECONDS
 import logging
 logger = logging.getLogger(__name__)
 MARKER = 'TASK4B1_CANCEL_REQUESTED'
@@ -21,8 +24,21 @@ def lifecycle(status, stage, last_error):
 
 
 def checkpoint(job):
-    if ProcessingJob.objects.filter(pk=job.pk, status='running', task_id=job.task_id, last_error=MARKER).exists():
+    row = ProcessingJob.objects.filter(pk=job.pk).values('status', 'task_id', 'last_error').first()
+    # A row that is no longer this attempt's was released while it was silent.
+    if (row is None or row['status'] != 'running' or row['task_id'] != job.task_id
+            or row['last_error'] == MARKER):
         raise TaskCancelled()
+
+
+def finish_abandoned(now=None):
+    """Finish requested cancellations whose worker stopped before seeing them."""
+    limit = (now or timezone.now()) - timedelta(seconds=STALE_SECONDS)
+    count = 0
+    for job in ProcessingJob.objects.filter(Q(heartbeat_at__lt=limit) | Q(heartbeat_at=None),
+                                            status='running', last_error=MARKER):
+        count += finish_cancelled(job)['status'] == 'cancelled'
+    return count
 
 
 def request_running(actor, upload_id):
@@ -44,7 +60,8 @@ def finish_cancelled(job):
         upload = Upload.objects.select_for_update().get(pk=job.upload_id)
         current = ProcessingJob.objects.select_for_update().get(pk=job.pk)
         if current.status != 'running' or current.task_id != job.task_id or current.last_error != MARKER:
-            raise RuntimeError('Cancellation ownership lost')
+            # Already released or taken over: its rows and files are not ours.
+            return {'upload_id': job.upload_id, 'status': 'superseded'}
         outputs = []
         for doc in upload.documents.all():
             name = doc.output_file.name

@@ -10,6 +10,7 @@ _thread = None
 
 def _dispatch_loop(app):
     from django.db import close_old_connections, connections
+    from .cancellation import finish_abandoned
     from .queue_manager import dispatch_next
     from .queue_policy import POLL_SECONDS
     app.set_current()
@@ -18,6 +19,7 @@ def _dispatch_loop(app):
         while not _stop.is_set():
             try:
                 close_old_connections()
+                finish_abandoned()
                 dispatch_next(publisher)
             except Exception:
                 logger.exception('TASK4B_DISPATCH_LOOP_ERROR')

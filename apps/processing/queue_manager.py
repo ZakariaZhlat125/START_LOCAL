@@ -179,3 +179,37 @@ def cancel_all_owned(actor):
                 raise
             count += 1
         return count
+
+
+def reset_all(actor):
+    """Stop every file of every owner, so that the worker has nothing left to do.
+
+    Waiting and reserved jobs are cancelled at once. A live worker stops its
+    job at the next checkpoint; a job left behind by a dead worker is released.
+    Source files stay, and each upload can be retried.
+    """
+    if not actor.is_staff:
+        raise PermissionError('Staff required')
+    from .cancellation import MARKER, finish_abandoned
+    now = timezone.now()
+    cancelled = 0
+    with queue_lock():
+        for job in ProcessingJob.objects.select_for_update().filter(status='queued'):
+            old = job.task_id
+            job.status = 'failed'
+            job.stage = 'cancelled_pending'
+            job.task_id = ''  # a delivery that is already published is ignored
+            job.last_error = 'Cancelled before dispatch'
+            job.finished_at = now
+            job.save(update_fields=['status', 'stage', 'task_id', 'last_error', 'finished_at', 'updated_at'])
+            Upload.objects.filter(pk=job.upload_id, status='queued').update(
+                status='failed', error_message='Cancelled before dispatch', finished_at=now)
+            event(job.upload_id, 'cancelled_pending', actor, invalidated_task_id=old, reset=True)
+            cancelled += 1
+        for job in ProcessingJob.objects.select_for_update().filter(status='running').exclude(last_error=MARKER):
+            job.last_error = MARKER
+            job.save(update_fields=['last_error', 'updated_at'])
+            event(job.upload_id, 'cancel_requested', actor, task_id=job.task_id, attempt=job.attempt_count, reset=True)
+        event(None, 'queue_reset', actor)
+    cancelled += finish_abandoned()
+    return {'cancelled': cancelled, 'stopping': ProcessingJob.objects.filter(status='running').count()}

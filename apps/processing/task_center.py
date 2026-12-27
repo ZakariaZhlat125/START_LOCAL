@@ -12,7 +12,7 @@ from apps.audit.models import AuditEvent
 from apps.ingestion.models import ProcessingJob
 from .task_state import health_state
 from .cancellation import lifecycle, CANCELLED_STAGES, MARKER
-from .queue_manager import cancel_all_owned
+from .queue_manager import cancel_all_owned, reset_all
 from .queue_manager import pending_jobs, occupied_jobs, paused, set_paused, control_job
 from .queue_policy import priority, queue_key, reservation_recoverable, typical_seconds, estimated_wait
 
@@ -31,6 +31,7 @@ def visible_jobs(user):
 def task_center(request):
     if request.method == 'POST':
         action = request.POST.get('action', '')
+        done = 'تم حفظ إجراء إدارة الطابور.'
         try:
             if action in ('pause', 'resume'):
                 set_paused(request.user, action == 'pause')
@@ -38,13 +39,22 @@ def task_center(request):
                 if request.POST.get('confirm_cancel_all') != 'YES':
                     raise ValueError('Confirmation required')
                 cancel_all_owned(request.user)
+            elif action == 'reset_all':
+                if request.POST.get('confirm_reset_all') != 'YES':
+                    raise ValueError('Confirmation required')
+                result = reset_all(request.user)
+                done = f"تم إيقاف {result['cancelled']} ملف."
+                if result['stopping']:
+                    done += ' يتوقف الملف الجاري الآن عند أقرب نقطة آمنة، وقد يستغرق ذلك دقيقة أو دقيقتين.'
+                else:
+                    done += ' عاد عامل المعالجة إلى الصفر وهو جاهز لملف جديد.'
             else:
                 upload_id = int(request.POST.get('upload_id', '0'))
                 control_job(request.user, upload_id, action)
         except (PermissionError, ValueError):
             messages.warning(request, 'تعذر تنفيذ الإجراء: تحقق من الصلاحيات وحالة المهمة وحدّث الصفحة.')
         else:
-            messages.success(request, 'تم حفظ إجراء إدارة الطابور.')
+            messages.success(request, done)
         return redirect('task_center')
     now = timezone.now()
     qs = visible_jobs(request.user)
