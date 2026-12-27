@@ -157,7 +157,7 @@ BARCODE_CACHE_ENABLED = env_bool("BARCODE_CACHE_ENABLED", True)
 BARCODE_CACHE_VERSION = 6
 # Barcode pages are independent; keep the Windows default conservative.
 BARCODE_SCAN_WORKERS = max(1, min(4, env_int("BARCODE_SCAN_WORKERS", 2), os.cpu_count() or 2))
-BARCODE_SCAN_PARALLEL_MIN_PAGES = max(1, env_int("BARCODE_SCAN_PARALLEL_MIN_PAGES", 96))
+BARCODE_SCAN_PARALLEL_MIN_PAGES = max(1, env_int("BARCODE_SCAN_PARALLEL_MIN_PAGES", 24))
 PDF_SPLIT_FAST_SAVE = env_bool("PDF_SPLIT_FAST_SAVE", True)
 OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "ara+eng")
 OCR_DPI_STEPS = [int(v) for v in env_list("OCR_DPI_STEPS", "120,170,260")]
@@ -166,6 +166,9 @@ OCR_TIMEOUT_SECONDS = env_int("OCR_TIMEOUT_SECONDS", 35)
 OCR_MAX_PIXELS = env_int("OCR_MAX_PIXELS", 9_000_000)
 OCR_AUTO_APPROVAL_MIN_RUNS = env_int("OCR_AUTO_APPROVAL_MIN_RUNS", 2)
 OCR_LABEL_FOCUS_ENABLED = env_bool("OCR_LABEL_FOCUS_ENABLED", True)
+# Read only the invoice serial when the sequence of the upload confirms it.
+# Every other document still gets the full recognition.
+FAST_SERIAL_ENABLED = env_bool("FAST_SERIAL_ENABLED", True)
 OCR_CACHE_ENABLED = env_bool("OCR_CACHE_ENABLED", True)
 OCR_CACHE_VERSION = 4
 OCR_CACHE_TTL_DAYS = max(1, env_int("OCR_CACHE_TTL_DAYS", 90))

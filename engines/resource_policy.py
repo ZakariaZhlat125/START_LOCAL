@@ -14,7 +14,7 @@ from dataclasses import dataclass, asdict
 
 GIB = 1024**3
 MODES = ('eco', 'balanced', 'performance', 'auto', 'custom')
-LIMITS = {'barcode': 4, 'ocr': 6}
+LIMITS = {'barcode': 8, 'ocr': 8}
 VERSION = 1
 CONFIG = '.sa_resource_policy.json'
 
@@ -139,6 +139,11 @@ def decide(stage: str, hw: Hardware, policy: dict, items: int, configured: int=2
     cpu_cap=max(1,hw.logical_cpu-1) if hw.logical_cpu>2 else max(1,hw.logical_cpu)
     if hw.cpu_percent is None:
         cpu_cap=min(cpu_cap,2); reasons.append('cpu_telemetry_unavailable')
+    elif mode in ('custom','performance'):
+        # The reading is a momentary one but the plan lasts for a whole stage.
+        # Keep most of the chosen workers; the memory limit still applies in full.
+        if hw.cpu_percent>=85:
+            cpu_cap=min(cpu_cap,max(1,nominal*3//4)); reasons.append('reduced_for_cpu_load')
     elif hw.cpu_percent>=85:
         cpu_cap=1; reasons.append('high_cpu_load')
     elif hw.cpu_percent>=65:

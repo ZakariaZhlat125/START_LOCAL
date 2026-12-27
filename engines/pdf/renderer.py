@@ -28,7 +28,23 @@ def _decode_scan(document, xref: int) -> Image.Image | None:
     return image.convert("L" if image.mode in {"1", "L"} else "RGB")
 
 
-def _embedded_full_page_image(page: fitz.Page) -> Image.Image | None:
+def _decode_scan_gray(document, xref: int, minimum: tuple[int, int]) -> Image.Image | None:
+    """Decode an embedded scan as grayscale, at least `minimum` pixels in size.
+
+    A JPEG decoder can produce a half or quarter size luminance image directly.
+    That is far cheaper than decoding the full color scan and shrinking it.
+    """
+    if "DCTDecode" in document.xref_get_key(xref, "Filter")[1]:
+        extracted = document.extract_image(xref)
+        image = Image.open(io.BytesIO(extracted["image"]))
+        if image.format == "JPEG" and image.getexif().get(0x0112, 1) == 1:
+            image.draft("L", minimum)
+            return image.convert("L")
+    image = _decode_scan(document, xref)
+    return None if image is None else image.convert("L")
+
+
+def _embedded_full_page_image(page: fitz.Page, gray_minimum: tuple[int, int] | None = None) -> Image.Image | None:
     """Return the original scan when it is a single, axis-aligned full-page image.
 
     Many archive PDFs are raster scans wrapped in a PDF page. Extracting that
@@ -40,10 +56,11 @@ def _embedded_full_page_image(page: fitz.Page) -> Image.Image | None:
         if len(images) != 1:
             return None
         xref = int(images[0][0])
-        rects = page.get_image_rects(xref, transform=True)
-        if len(rects) != 1:
+        # get_image_rects() would decode and hash the whole scan to answer this.
+        placed = page.get_image_info()
+        if len(placed) != 1 or (placed[0]["width"], placed[0]["height"]) != tuple(images[0][2:4]):
             return None
-        rect, transform = rects[0]
+        rect, transform = fitz.Rect(placed[0]["bbox"]), fitz.Matrix(placed[0]["transform"])
         page_rect = page.rect
         if page_rect.is_empty or rect.is_empty:
             return None
@@ -56,7 +73,11 @@ def _embedded_full_page_image(page: fitz.Page) -> Image.Image | None:
             return None
         # Retries at other DPIs use the same page object: decode the scan once.
         cached = getattr(page, "_sa_decoded_scan", None)
-        if cached is not None and cached[0] == xref:
+        if gray_minimum is not None:
+            image = _decode_scan_gray(page.parent, xref, gray_minimum)
+            if image is None:
+                return None
+        elif cached is not None and cached[0] == xref:
             image = cached[1]
         else:
             image = _decode_scan(page.parent, xref)
@@ -74,10 +95,13 @@ def _embedded_full_page_image(page: fitz.Page) -> Image.Image | None:
         return None
 
 
-def _fit_image_to_dpi(image: Image.Image, page: fitz.Page, dpi: int, max_pixels: int) -> Image.Image:
+def _target_size(page: fitz.Page, dpi: int) -> tuple[int, int]:
     scale = max(0.25, dpi / 72.0)
-    target_width = max(1, int(page.rect.width * scale))
-    target_height = max(1, int(page.rect.height * scale))
+    return max(1, int(page.rect.width * scale)), max(1, int(page.rect.height * scale))
+
+
+def _fit_image_to_dpi(image: Image.Image, page: fitz.Page, dpi: int, max_pixels: int) -> Image.Image:
+    target_width, target_height = _target_size(page, dpi)
     target_pixels = min(max(1, max_pixels), target_width * target_height)
     resize_scale = min(1.0, target_width / image.width, target_height / image.height)
     if image.width * image.height * resize_scale * resize_scale > target_pixels:
@@ -88,9 +112,17 @@ def _fit_image_to_dpi(image: Image.Image, page: fitz.Page, dpi: int, max_pixels:
     return image
 
 
-def render_page_image(page: fitz.Page, dpi: int, max_pixels: int, *, prefer_embedded: bool = True) -> Image.Image:
-    """Return a bounded-size page image, using the scan image when safely possible."""
-    if prefer_embedded:
+def render_page_image(page: fitz.Page, dpi: int, max_pixels: int, *, prefer_embedded: bool = True,
+                      gray: bool = False) -> Image.Image:
+    """Return a bounded-size page image, using the scan image when safely possible.
+
+    `gray` returns a single-channel image, for readers that ignore color.
+    """
+    if prefer_embedded and gray:
+        embedded = _embedded_full_page_image(page, _target_size(page, dpi))
+        if embedded is not None:
+            return _fit_image_to_dpi(embedded, page, dpi, max_pixels)
+    elif prefer_embedded:
         embedded = _embedded_full_page_image(page)
         if embedded is not None:
             fitted = _fit_image_to_dpi(embedded, page, dpi, max_pixels)
@@ -104,6 +136,7 @@ def render_page_image(page: fitz.Page, dpi: int, max_pixels: int, *, prefer_embe
     scale = requested_scale
     if requested_pixels > max_pixels:
         scale *= math.sqrt(max_pixels / requested_pixels)
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False, colorspace=fitz.csRGB)
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False,
+                          colorspace=fitz.csGRAY if gray else fitz.csRGB)
     mode = "RGB" if pix.n >= 3 else "L"
     return Image.frombytes(mode, (pix.width, pix.height), pix.samples)

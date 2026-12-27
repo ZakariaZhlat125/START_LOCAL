@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -10,7 +11,10 @@ from django.conf import settings
 from PIL import Image, ImageOps, ImageFilter
 from pytesseract import Output
 
+from engines.ocr import native
 from engines.pdf.renderer import render_page_image
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -149,13 +153,23 @@ def recognize_image(image: Image.Image, dpi: int, psm: int, profile: str = "bala
         if profile == "note_number":
             languages = "eng"
             config += " -c tessedit_char_whitelist=0123456789"
-        data = pytesseract.image_to_data(
-            prepared,
-            lang=languages,
-            config=config,
-            output_type=Output.DICT,
-            timeout=settings.OCR_TIMEOUT_SECONDS,
-        )
+        data = None
+        if native.is_enabled():
+            try:
+                data = native.image_to_data(
+                    prepared, languages, psm, digits_only=profile == "note_number",
+                    timeout=settings.OCR_TIMEOUT_SECONDS,
+                )
+            except native.NativeOCRError as exc:
+                logger.warning("Tesseract library failed; using the executable: %s", exc)
+        if data is None:
+            data = pytesseract.image_to_data(
+                prepared,
+                lang=languages,
+                config=config,
+                output_type=Output.DICT,
+                timeout=settings.OCR_TIMEOUT_SECONDS,
+            )
         text, average, line_confidences, line_boxes, line_word_confidences = _rebuild_lines(data)
         return OCRAttempt(
             dpi=dpi,

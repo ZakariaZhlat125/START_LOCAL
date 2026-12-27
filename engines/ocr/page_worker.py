@@ -9,9 +9,12 @@ import time
 from pathlib import Path
 import pymupdf as fitz
 from django.conf import settings
+from engines.ocr import native
+from engines.ocr.fast_serial import FastRead, read_invoice_serial
 from engines.ocr.recognition import RecognitionBundle, recognize_first_page, recognize_invoice_header
-from engines.ocr.tesseract import OCRAttempt
+from engines.ocr.tesseract import OCRAttempt, recognize_image
 from engines.pdf.errors import ProcessingError
+from engines.pdf.renderer import render_page_image
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +173,7 @@ def read_cached_page(source_hash: str, page_index: int):
     return _cached_recognition(_safe_cache_path("ocr", _ocr_cache_identity(source_hash, page_index)))
 
 
-def _recognize_page_from_source(source_path: str, page_index: int, source_hash: str):
+def _recognize_page_from_source(source_path: str, page_index: int, source_hash: str, ready=None):
     """Read one source page, reusing a versioned exact-source OCR result when safe."""
     cache_enabled = bool(getattr(settings, "OCR_CACHE_ENABLED", True))
     cache_path = _safe_cache_path("ocr", _ocr_cache_identity(source_hash, page_index)) if cache_enabled else None
@@ -182,7 +185,7 @@ def _recognize_page_from_source(source_path: str, page_index: int, source_hash: 
         if worker_source.needs_pass:
             raise ProcessingError("Password-protected PDFs are not supported yet.")
         page = worker_source.load_page(page_index)
-        bundle, combined_text = recognize_first_page(page)
+        bundle, combined_text = recognize_first_page(page, ready)
     # Do not cache an all-attempt operational failure: a temporary Tesseract
     # outage/timeout must be retried rather than frozen as a negative result.
     all_attempts_failed = bool(bundle.attempts) and not bundle.pdf_text and all(item.error for item in bundle.attempts)
@@ -208,7 +211,7 @@ def settings_snapshot():
                    for key, default in _WORKER_DEFAULTS.items()})
     return values
 
-def initialize_worker(values):
+def initialize_worker(values, use_library=False):
     # Spawned processes must not initialize the ORM, Celery, or shared log files.
     if not settings.configured:
         settings.configure(**values)
@@ -216,8 +219,30 @@ def initialize_worker(values):
         for key, value in values.items():
             if getattr(settings, key, None) != value:
                 raise RuntimeError(f"Worker setting differs from parent: {key}")
+    # One thread per worker: the pool already uses the processor's cores, and
+    # Tesseract's own threads would only compete with it.
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+    if use_library:
+        native.enable(settings.TESSERACT_CMD)
 
-def recognize_task(source_path, page_index, source_hash, header_only=False):
+def read_serial_task(source_path, page_index):
+    """Fast serial proposal for one page; any problem means "not read"."""
+    try:
+        with fitz.open(source_path) as source:
+            return read_invoice_serial(source.load_page(page_index))
+    except Exception:
+        logger.warning("FAST_SERIAL_FAILED page=%s", page_index + 1, exc_info=True)
+        return FastRead()
+
+
+def read_pass_task(source_path, page_index, dpi, psm, profile):
+    """One full-page reading of a page whose readings are shared between workers."""
+    with fitz.open(source_path) as source:
+        image = render_page_image(source.load_page(page_index), dpi=dpi, max_pixels=settings.OCR_MAX_PIXELS)
+    return recognize_image(image, dpi=dpi, psm=psm, profile=profile)
+
+
+def recognize_task(source_path, page_index, source_hash, header_only=False, ready=None):
     if header_only:
         cached = read_cached_page(source_hash, page_index)
         if cached is not None:
@@ -233,4 +258,4 @@ def recognize_task(source_path, page_index, source_hash, header_only=False):
                 return RecognitionBundle(text, (), tuple(candidates)), text, False
             bundle, text = result
             return bundle, text, False
-    return _recognize_page_from_source(source_path, page_index, source_hash)
+    return _recognize_page_from_source(source_path, page_index, source_hash, ready)

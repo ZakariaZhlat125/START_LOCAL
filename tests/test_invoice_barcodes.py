@@ -255,7 +255,8 @@ class InvoiceUploadTests(TestCase):
                 stamp(page, "0000123456")
             upload = self.upload(pdf.tobytes())
         plan = {"workers": 2, "calibrated": False, "reasons": []}
-        with patch("engines.pdf.pipeline.resource_plan", return_value=plan):
+        with patch("engines.pdf.pipeline.resource_plan", return_value=plan), \
+                patch("engines.pdf.pipeline._FULL_OCR_BATCH", 12):
             report = self.process(upload)
         self.assertEqual(report["documents"], 14)
         self.assertEqual(report["phase_metrics"]["ocr_sequential_results"], 14)

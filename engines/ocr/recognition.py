@@ -1075,7 +1075,14 @@ def recognize_invoice_header(page):
     return None
 
 
-def recognize_first_page(page) -> tuple[RecognitionBundle, str]:
+def full_page_passes() -> list[tuple[int, int, str]]:
+    """The (dpi, psm, profile) readings recognize_first_page may ask for."""
+    psms = list(dict.fromkeys(settings.OCR_PSM_MODES)) or [6, 11]
+    return [(dpi, psm, "balanced" if index % 2 == 0 else "sharp")
+            for index, psm in enumerate(psms) for dpi in dict.fromkeys(settings.OCR_DPI_STEPS)]
+
+
+def recognize_first_page(page, ready=None) -> tuple[RecognitionBundle, str]:
     """Adaptive OCR: first-page classification, then bounded confirmation passes.
 
     The original embedded scan is extracted when the PDF page is a single
@@ -1084,7 +1091,11 @@ def recognize_first_page(page) -> tuple[RecognitionBundle, str]:
     including at least one strong exact-word read. A bounded serial-field pass
     may add two distinct-DPI exact-token confirmations under the decision policy. Conflicting primary
     identifiers are sent for review rather than resolved by majority vote.
+
+    `ready` holds full-page readings made beforehand by idle workers. They are
+    used in the usual order, so the result is the same as without them.
     """
+    ready = ready or {}
     header = recognize_invoice_header(page)
     if header:
         return header
@@ -1129,7 +1140,9 @@ def recognize_first_page(page) -> tuple[RecognitionBundle, str]:
                 ))
                 continue
 
-            attempt = recognize_image(image, dpi=dpi, psm=psm, profile=profile)
+            attempt = ready.get((dpi, psm, profile))
+            if attempt is None:
+                attempt = recognize_image(image, dpi=dpi, psm=psm, profile=profile)
             attempts.append(attempt)
             if attempt.text:
                 _append_candidates(

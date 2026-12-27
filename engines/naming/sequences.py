@@ -189,3 +189,54 @@ def analyze_upload_sequence(
         "out_of_order": order["out_of_order"],
         "message": "Coverage uses accepted identifiers only. Review items are excluded and may explain apparent gaps.",
     }
+
+
+_SERIAL_COUNTER_DIGITS = 4
+
+
+def verify_serial_sequence(filename: str | None, reads: Iterable[tuple[bool, str]]) -> set[int]:
+    """Return the positions whose serial is confirmed by its neighbours.
+
+    `reads` holds, in source order, one (is_invoice, serial) pair for each
+    document of an upload; the serial is empty if it could not be read. A
+    position is confirmed only when all of these hold:
+
+    * its serial and that of the nearest read document differ by exactly the
+      number of documents, or of invoices, from one to the other;
+    * the part before the counter is shared by several invoices of the upload;
+    * the value occurs once;
+    * the counter lies in the range stated in the filename, if there is one.
+
+    This only confirms or doubts what was read. It never supplies a number.
+    """
+    reads = list(reads)
+    values = [value if value.isdigit() and len(value) > _SERIAL_COUNTER_DIGITS else None
+              for _, value in reads]
+    invoices_before = [0]
+    for is_invoice, _ in reads:
+        invoices_before.append(invoices_before[-1] + bool(is_invoice))
+    counts = Counter(value for value in values if value)
+    prefixes = Counter((len(value), value[:-_SERIAL_COUNTER_DIGITS]) for value in values if value)
+    hint = extract_range_hint(filename)
+    read = [index for index, value in enumerate(values) if value]
+    needed = max(3, len(read) // 5)
+
+    linked: set[int] = set()
+    for left, right in zip(read, read[1:]):
+        first, second = values[left], values[right]
+        distances = {right - left, invoices_before[right] - invoices_before[left]}
+        if len(first) == len(second) and abs(int(second) - int(first)) in distances:
+            linked.update((left, right))
+
+    confirmed = set()
+    for index in linked:
+        value = values[index]
+        if counts[value] > 1 or prefixes[len(value), value[:-_SERIAL_COUNTER_DIGITS]] < needed:
+            continue
+        if hint is not None:
+            # The filename states the counter without its leading zeroes.
+            digits = max(_SERIAL_COUNTER_DIGITS, len(str(hint[1])))
+            if not hint[0] <= int(value[-digits:]) <= hint[1]:
+                continue
+        confirmed.add(index)
+    return confirmed

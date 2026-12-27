@@ -11,12 +11,14 @@ from typing import Callable
 
 import numpy as np
 import pymupdf as fitz
+import zxingcpp
 from PIL import Image, ImageFilter
 
 from apps.ingestion.constants import ANY_BARCODE_MODE
 from engines.barcode.decoder import read_barcodes
 from engines.barcode.invoices import locate_symbols
 from engines.pdf.renderer import render_page_image
+from engines.resource_policy import LIMITS
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +31,9 @@ _WORKER_RETRY_DPI = 190
 _WORKER_FINAL_DPI = 260
 _WORKER_MAX_PIXELS = 9_000_000
 _WORKER_TARGET = ""
+_WORKER_DECODED_PAGES: frozenset[int] = frozenset()
 _WORKER_CLEANUP_REGISTERED = False
+_DOUBT_CHECK_DPI = 120
 
 
 def normalize_barcode_value(value: str | None) -> str:
@@ -96,6 +100,11 @@ def _sparse_page_metrics(image: Image.Image) -> dict[str, float | int | bool]:
             & (dark_per_row >= width * 0.012)
             & (dark_per_row <= width * 0.60)
         )
+        # Bars repeat the same columns on every row; text and table lines do not.
+        above, below = binary[:-3], binary[3:]
+        alike = (above & below).sum(axis=1) / np.maximum((above | below).sum(axis=1), 1)
+        alike = np.where(rows[:-3] & rows[3:], alike, 0.0)
+        continuity = float(np.convolve(alike, np.ones(12) / 12, "valid").max()) if len(alike) >= 12 else 0.0
         best_run = run = 0
         for present in rows:  # inspect every vertical band, including the bottom
             run = run + 1 if present else 0
@@ -111,10 +120,56 @@ def _sparse_page_metrics(image: Image.Image) -> dict[str, float | int | bool]:
             "raw_thumbnail_shape": list(raw_shape),
             "longest_linear_band_rows": int(best_run),
             "thumbnail_height": int(height),
+            "bar_continuity": round(continuity, 3),
             "sparse_linear_signature": bool(sparse),
         }
     finally:
         gray.close()
+
+
+_MATRIX_TOKENS = ("QRCODE", "DATAMATRIX", "AZTEC", "PDF417", "MAXICODE")
+
+
+def _without_matrix_symbols(gray: Image.Image, results) -> Image.Image:
+    """Blank decoded QR-like symbols, whose modules resemble a linear barcode.
+
+    A linear reading is never blanked, however wrong its value may be: it could
+    be a damaged separator, which must keep its precise rescan.
+    """
+    boxes = [_barcode_position_summary(result) for result in results
+             if any(token in _format_key(result) for token in _MATRIX_TOKENS)]
+    boxes = [box for box in boxes if box]
+    if not boxes:
+        return gray
+    cleaned = gray.copy()
+    for box in boxes:
+        margin = 0.06 * max(box["right"] - box["left"], box["bottom"] - box["top"])
+        cleaned.paste(255, (max(0, int(box["left"] - margin)), max(0, int(box["top"] - margin)),
+                            min(gray.width, int(box["right"] + margin) + 1),
+                            min(gray.height, int(box["bottom"] + margin) + 1)))
+    return cleaned
+
+
+# Measured on real scans: clean separators 0.94+, badly faded ones 0.62, other
+# pages at most 0.50. A page wrongly doubted only costs one more scan.
+_MIN_BAR_CONTINUITY = 0.45
+
+
+def _could_be_separator(page, dpi: int, max_pixels: int) -> bool:
+    """Cheap test, with wide margins, for whether a page deserves a precise rescan.
+
+    The verifier accepts only pages with the sparse signature. A page far outside
+    it cannot become a separator however well its barcode is decoded.
+    """
+    image = render_page_image(page, dpi=dpi, max_pixels=max_pixels, gray=True)
+    try:
+        symbols = read_barcodes(np.asarray(image, dtype=np.uint8), **_QR_ONLY)
+        metrics = _sparse_page_metrics(_without_matrix_symbols(image, symbols))
+    finally:
+        image.close()
+    return (metrics["dark_ratio"] <= 0.055 * 2
+            and metrics["bar_continuity"] >= _MIN_BAR_CONTINUITY
+            and metrics["longest_linear_band_rows"] >= max(20, int(metrics["thumbnail_height"] * 0.035)) * 0.5)
 
 
 def looks_like_sparse_linear_barcode(image: Image.Image) -> bool:
@@ -156,7 +211,10 @@ def _barcode_position_summary(result) -> dict[str, float] | None:
     }
 
 
-def _decode_worn_print(gray: Image.Image) -> list:
+_QR_ONLY = {"formats": zxingcpp.BarcodeFormat.QRCode}
+
+
+def _decode_worn_print(gray: Image.Image, **options) -> list:
     """Second reading for a separator whose worn ink left white specks in its bars.
 
     Only for pages that already look like a separator. Smoothing fills the
@@ -164,7 +222,7 @@ def _decode_worn_print(gray: Image.Image) -> list:
     """
     smoothed = gray.filter(ImageFilter.GaussianBlur(1))
     try:
-        return list(read_barcodes(np.asarray(smoothed, dtype=np.uint8)))
+        return list(read_barcodes(np.asarray(smoothed, dtype=np.uint8), **options))
     finally:
         smoothed.close()
 
@@ -208,7 +266,7 @@ def inspect_separator_page(
     one matching symbol. A false positive is kept as page content, not split.
     """
     normalized_target = normalize_barcode_value(target)
-    image = render_page_image(page, dpi=dpi, max_pixels=max_pixels)
+    image = render_page_image(page, dpi=dpi, max_pixels=max_pixels, gray=True)
     try:
         gray = image.convert("L")
         try:
@@ -225,9 +283,8 @@ def inspect_separator_page(
 
     formats = [item["format"] for item in hits]
     linear_tokens = ("CODE128", "CODE39", "CODE93", "CODABAR", "EAN8", "EAN13", "ITF", "UPCA", "UPCE", "DATABAR", "MSI", "RSS14", "RSSEXPANDED")
-    matrix_tokens = ("QRCODE", "DATAMATRIX", "AZTEC", "PDF417", "MAXICODE")
     has_linear = any(any(token in fmt for token in linear_tokens) for fmt in formats)
-    has_matrix = any(any(token in fmt for token in matrix_tokens) for fmt in formats)
+    has_matrix = any(any(token in fmt for token in _MATRIX_TOKENS) for fmt in formats)
     unknown_format = any(not fmt or fmt == "UNKNOWN" for fmt in formats)
 
     if not hits:
@@ -261,17 +318,23 @@ def inspect_separator_page(
 
 def scan_page_barcodes(page, dpi: int, max_pixels: int) -> tuple[list[str], bool]:
     """Decode a page once and report whether it merits a targeted high-DPI retry."""
-    image = render_page_image(page, dpi=dpi, max_pixels=max_pixels)
+    image = render_page_image(page, dpi=dpi, max_pixels=max_pixels, gray=True)
     try:
         gray = image.convert("L")
         try:
             array = np.asarray(gray, dtype=np.uint8)
             results = read_barcodes(array)
-            # Reuse the grayscale image already prepared for ZXing; this avoids
-            # a second color conversion for every scanned page.
-            retry_candidate = bool(_sparse_page_metrics(gray)["sparse_linear_signature"])
-            if not results and retry_candidate:
-                results = _decode_worn_print(gray)
+            # Judge what the decoded QR codes do not explain: an invoice with a
+            # QR code is not an unread separator and needs no precise rescan.
+            metrics = _sparse_page_metrics(_without_matrix_symbols(gray, results))
+            # A page that gave no code at all stays in doubt even without bars:
+            # it may carry a faint QR code.
+            sparse = bool(metrics["sparse_linear_signature"])
+            has_bars = metrics["bar_continuity"] >= _MIN_BAR_CONTINUITY
+            retry_candidate = sparse and (has_bars or not results)
+            if not results and sparse:
+                # Without bars only a QR code is left to find, which is far cheaper.
+                results = _decode_worn_print(gray, **({} if has_bars else _QR_ONLY))
             values: list[str] = []
             for result in results:
                 value = normalize_barcode_value(getattr(result, "text", ""))
@@ -300,13 +363,14 @@ def _decode_checked(page, dpi, max_pixels):
         ) from exc
 
 
-def _scan_index(document, page_index, target, dpi, retry_dpi, final_dpi, max_pixels):
+def _scan_index(document, page_index, target, dpi, retry_dpi, final_dpi, max_pixels, decoded_pages=frozenset()):
     try:
+        page = document.load_page(page_index)
         if target == ANY_BARCODE_MODE:
-            return locate_symbols(document.load_page(page_index), max_pixels)
-        return _scan_page_with_retry(
-            document.load_page(page_index), target, dpi, retry_dpi, final_dpi, max_pixels
-        )
+            return locate_symbols(page, max_pixels)
+        if page_index in decoded_pages and not _could_be_separator(page, _DOUBT_CHECK_DPI, max_pixels):
+            return []
+        return _scan_page_with_retry(page, target, dpi, retry_dpi, final_dpi, max_pixels)
     except Exception as exc:
         raise RuntimeError(f"BARCODE_PAGE_FAILED page={page_index + 1}: {exc}") from exc
 
@@ -349,6 +413,7 @@ def _scan_sequential(
     progress: Callable[[int, int], None] | None,
     page_indexes=None,
     page_result=None,
+    decoded_pages=frozenset(),
 ) -> dict[int, list[str] | list[dict]]:
     if source_document.page_count != total_pages:
         raise ValueError(
@@ -360,7 +425,7 @@ def _scan_sequential(
     indexes = range(total_pages) if page_indexes is None else page_indexes
     for done, page_index in enumerate(indexes, 1):
         detected[page_index] = _scan_index(
-            source_document, page_index, target, dpi, retry_dpi, final_dpi, max_pixels
+            source_document, page_index, target, dpi, retry_dpi, final_dpi, max_pixels, decoded_pages
         )
         if page_result is not None:
             page_result(page_index, detected[page_index])
@@ -377,10 +442,11 @@ def _init_barcode_scan_worker(
     max_pixels: int,
     target: str,
     expected_pages: int,
+    decoded_pages: frozenset[int] = frozenset(),
 ) -> None:
     """Open one independent read-only PDF handle per spawned worker."""
     global _WORKER_DOCUMENT, _WORKER_DPI, _WORKER_RETRY_DPI, _WORKER_FINAL_DPI
-    global _WORKER_MAX_PIXELS, _WORKER_TARGET
+    global _WORKER_MAX_PIXELS, _WORKER_TARGET, _WORKER_DECODED_PAGES
 
     if _WORKER_DOCUMENT is not None:
         _WORKER_DOCUMENT.close()
@@ -408,6 +474,7 @@ def _init_barcode_scan_worker(
     _WORKER_FINAL_DPI = final_dpi
     _WORKER_MAX_PIXELS = max_pixels
     _WORKER_TARGET = target
+    _WORKER_DECODED_PAGES = decoded_pages
 
 
 def _close_barcode_scan_worker() -> None:
@@ -429,6 +496,7 @@ def _scan_worker_page(page_index: int) -> tuple[int, list[str] | list[dict]]:
         _WORKER_RETRY_DPI,
         _WORKER_FINAL_DPI,
         _WORKER_MAX_PIXELS,
+        _WORKER_DECODED_PAGES,
     )
     return page_index, values
 
@@ -448,6 +516,7 @@ def scan_pdf_barcode_pages(
     source_document=None,
     page_indexes=None,
     page_result=None,
+    decoded_pages=(),
 ) -> dict[int, list[str] | list[dict]]:
     """Scan every source page, using bounded spawned processes for large PDFs.
 
@@ -455,6 +524,9 @@ def scan_pdf_barcode_pages(
     order. On a worker failure keep validated completed results and retry only
     the unreturned subset serially. Callback failures/cancellation propagate.
     A partial scan is never returned as a complete separator map.
+
+    `decoded_pages` were already read by an earlier scan. Of those, only pages
+    that could be a separator are read again; the others report no new values.
     """
     if total_pages < 1:
         return {}
@@ -466,9 +538,10 @@ def scan_pdf_barcode_pages(
         raise ValueError("Invalid barcode scan subset")
     if not indexes:
         return {}
+    decoded_pages = frozenset(decoded_pages)
     requested_workers = max(1, int(workers))
     cpu_limit = max(1, os.cpu_count() or 1)
-    worker_count = min(requested_workers, cpu_limit, 4, len(indexes))
+    worker_count = min(requested_workers, cpu_limit, LIMITS["barcode"], len(indexes))
     minimum_pages = max(1, int(parallel_min_pages))
 
     # Small files avoid Windows process-spawn overhead. The current open
@@ -477,12 +550,12 @@ def scan_pdf_barcode_pages(
         if source_document is not None:
             return _scan_sequential(
                 source_document, total_pages, target, dpi, retry_dpi,
-                final_dpi, max_pixels, progress, indexes, page_result,
+                final_dpi, max_pixels, progress, indexes, page_result, decoded_pages,
             )
         with fitz.open(str(pdf_path)) as document:
             return _scan_sequential(
                 document, total_pages, target, dpi, retry_dpi,
-                final_dpi, max_pixels, progress, indexes, page_result,
+                final_dpi, max_pixels, progress, indexes, page_result, decoded_pages,
             )
 
     detected: dict[int, list[str] | list[dict]] = {}
@@ -490,7 +563,7 @@ def scan_pdf_barcode_pages(
     # the caller, so a cancellation or checkpoint failure cannot trigger a retry.
     with closing(_parallel_results(
         pdf_path, total_pages, target, dpi, retry_dpi, final_dpi, max_pixels,
-        indexes, worker_count, _scan_worker_page, "scan",
+        indexes, worker_count, _scan_worker_page, "scan", decoded_pages,
     )) as results:
         for page_index, values in results:
             detected[page_index] = values
@@ -509,7 +582,7 @@ def scan_pdf_barcode_pages(
         def serial(doc):
             return _scan_sequential(
                 doc, total_pages, target, dpi, retry_dpi, final_dpi, max_pixels,
-                serial_progress, missing, page_result,
+                serial_progress, missing, page_result, decoded_pages,
             )
         if source_document is not None:
             detected.update(serial(source_document))
@@ -522,13 +595,13 @@ def scan_pdf_barcode_pages(
 
 
 def _parallel_results(pdf_path, total_pages, target, dpi, retry_dpi, final_dpi,
-                      max_pixels, indexes, workers, fn, operation):
+                      max_pixels, indexes, workers, fn, operation, decoded_pages=frozenset()):
     done = 0
     try:
         with ProcessPoolExecutor(
             max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
             initializer=_init_barcode_scan_worker,
-            initargs=(str(pdf_path), dpi, retry_dpi, final_dpi, max_pixels, target, total_pages),
+            initargs=(str(pdf_path), dpi, retry_dpi, final_dpi, max_pixels, target, total_pages, decoded_pages),
         ) as pool:
             with closing(_bounded_ordered_map(pool, fn, indexes, workers * (4 if operation == "scan" else 2))) as results:
                 for row in results:
@@ -576,7 +649,7 @@ def verify_pdf_separator_pages(pdf_path, total_pages, target, dpi, max_pixels, *
         raise ValueError("Invalid verification subset")
     if not indexes:
         return {}, "none"
-    count = min(max(1, int(workers)), os.cpu_count() or 1, 4, len(indexes))
+    count = min(max(1, int(workers)), os.cpu_count() or 1, LIMITS["barcode"], len(indexes))
     output = {}
     if count > 1 and len(indexes) >= 8:
         with closing(_parallel_results(

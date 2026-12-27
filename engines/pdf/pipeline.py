@@ -31,12 +31,13 @@ from engines.naming.decision import CandidateEvidence, decide_document_number
 from engines.naming.extraction import select_primary_candidates
 from engines.naming.normalization import normalize_arabic_text, normalize_number, safe_document_number
 from engines.naming.metadata import extract_document_metadata
-from engines.naming.sequences import extract_range_hint
+from engines.naming.sequences import extract_range_hint, verify_serial_sequence
 from engines.ocr.page_worker import (
     _cache_dir, _cache_path, _safe_cache_path, _read_cache, _write_cache,
     _ocr_cache_identity, _serialize_recognition, _deserialize_recognition,
-    _recognize_page_from_source,
+    _recognize_page_from_source, read_cached_page,
 )
+from engines.ocr.fast_serial import FastRead
 from engines.ocr.supervisor import OCRSupervisor
 from engines.resource_policy import plan as resource_plan, merge_ocr_metrics
 from engines.pdf.errors import ProcessingError
@@ -45,6 +46,9 @@ from engines.barcode.invoices import redact_symbols
 from engines.pdf.checkpoints import EvidenceStore, engine_revision, scan_with_checkpoint, digest, assert_split_manifest
 
 logger = logging.getLogger(__name__)
+
+# Documents needing the full recognition between two checks of free resources.
+_FULL_OCR_BATCH = 24
 
 
 def _sha256(path: str, chunk_size: int = 4 * 1024 * 1024) -> str:
@@ -114,6 +118,49 @@ def _load_barcode_cache(source_hash: str, total_pages: int, target: str):
         except OSError:
             logger.warning("Could not remove invalid barcode cache %s", path, exc_info=True)
         return None, path
+
+
+def _saved_fast_reads(store, starts):
+    raw = store.read("fast-serial") if store else None
+    try:
+        reads = {
+            int(start): FastRead(bool(item["labelled"]), str(item["value"]),
+                                 *(_deserialize_recognition(item["recognition"]) if item["value"] else ()))
+            for start, item in raw.items()
+        }
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return reads if set(reads) == set(starts) else None
+
+
+def _read_confirmed_serials(supervisor, source_path, sections, filename, store, report):
+    """Read every invoice serial quickly; keep those the sequence confirms.
+
+    Returns ({start_index: (bundle, text)}, metrics). A document that is missing
+    from the result is in doubt and needs the full recognition.
+    """
+    started = time.perf_counter()
+    # Receipts sharing one page have no serial position of their own.
+    per_page = Counter(section.start_index for section in sections)
+    starts = [section.start_index for section in sections if per_page[section.start_index] == 1]
+    reads = _saved_fast_reads(store, starts)
+    if reads is None:
+        reads = {}
+        for start, read in supervisor.read_serials(source_path, starts):
+            reads[start] = read
+            report(len(reads), len(starts))
+        if store:
+            store.write("fast-serial", {str(start): {
+                "labelled": read.labelled, "value": read.value,
+                "recognition": _serialize_recognition(read.bundle, read.text) if read.value else None,
+            } for start, read in reads.items()})
+    confirmed = verify_serial_sequence(filename, [(reads[start].labelled, reads[start].value) for start in starts])
+    result = {starts[i]: (reads[starts[i]].bundle, reads[starts[i]].text) for i in confirmed}
+    return result, {
+        "documents": len(sections), "invoices": sum(read.labelled for read in reads.values()),
+        "read": sum(bool(read.value) for read in reads.values()), "confirmed": len(result),
+        "seconds": round(time.perf_counter() - started, 3),
+    }
 
 
 def _persist_recognition(document: Document, bundle, combined_text: str, *, cache_hit: bool = False):
@@ -288,6 +335,7 @@ def _save_section_pdf(source: fitz.Document, upload: Upload, section, ordinal: i
     return document
 
 
+@transaction.atomic
 def _apply_recognition(document: Document, bundle, combined_text: str, *, cache_hit: bool = False) -> Document:
     suggested_number, accepted, reason, confidence, document_type, type_confidence = _persist_recognition(
         document, bundle, combined_text, cache_hit=cache_hit
@@ -591,6 +639,9 @@ def process_upload(upload_id: int, celery_task_id: str = "") -> dict:
                     accepted_before_rescue = set(separator_indexes)
                     initial_target_indexes = set(raw_target_pages)
                     rescue_indexes = [i for i in range(total_pages) if i not in accepted_before_rescue]
+                    # A page whose own barcode was read is in doubt only if it
+                    # also resembles a separator; the scanner checks that first.
+                    decoded_pages = [i for i, values in detected_by_page.items() if values and target not in values]
                     rescue_plan = resource_plan(Path(settings.BASE_DIR), "barcode", len(rescue_indexes), getattr(settings, "BARCODE_SCAN_WORKERS", 2))
                     rescue_workers = rescue_plan["workers"]
                     phase_metrics["resource_barcode_rescue"] = rescue_plan
@@ -610,6 +661,7 @@ def process_upload(upload_id: int, celery_task_id: str = "") -> dict:
                         workers=rescue_workers,
                         parallel_min_pages=getattr(settings, "BARCODE_SCAN_PARALLEL_MIN_PAGES", 96),
                         progress=progress, source_document=source, page_indexes=indexes, page_result=page_result,
+                        decoded_pages=decoded_pages,
                         ), report_rescue,
                         checkpoint_metrics,
                     )
@@ -644,7 +696,7 @@ def process_upload(upload_id: int, celery_task_id: str = "") -> dict:
                         "new_verified_pages": len(verified_after),
                         "new_verified_outside_candidates": len(verified_after - raw_candidates),
                         "separator_parity_for_this_upload": not bool(verified_after - raw_candidates),
-                        "audit_full_scan_preserved": True,
+                        "already_decoded_pages": len(decoded_pages),
                     }
                     logger.info("BARCODE_RESCUE_END upload=%s seconds=%s shadow=%s", upload_id, phase_metrics["barcode_rescue_seconds"], phase_metrics["barcode_rescue_shadow"])
 
@@ -778,10 +830,19 @@ def process_upload(upload_id: int, celery_task_id: str = "") -> dict:
             phase_metrics["resource_ocr"] = ocr_plan
             split_pdf_seconds = 0.0
             processed = 0
+            progress_start = 38
 
-            def update_progress():
-                pct = 38 + round(10 * created / len(sections)) + round(50 * processed / len(sections))
-                _update_job(job, stage="splitting_and_ocr", progress=pct)
+            def update_progress(*, force=True):
+                share = (created + 5 * processed) / (6 * len(sections))
+                pct = progress_start + round((98 - progress_start) * share)
+                if force or pct != job.progress:
+                    _update_job(job, stage="splitting_and_ocr", progress=pct)
+
+            def report_fast(done, total):
+                checkpoint(job)
+                pct = 38 + round(10 * done / total)
+                if pct != job.progress:
+                    _update_job(job, stage="splitting_and_ocr", progress=pct)
 
             separator_set = set(separator_indexes)
 
@@ -799,29 +860,63 @@ def process_upload(upload_id: int, celery_task_id: str = "") -> dict:
             batch_metrics = []
             phase_metrics["resource_ocr_batches"] = []
             with ExitStack() as pool_stack:
+                def open_pool(workers):
+                    return pool_stack.enter_context(OCRSupervisor(
+                        workers, mode=getattr(settings, "OCR_EXECUTION_MODE", "process"),
+                        heartbeat=update_progress,
+                    ))
+
                 ocr_pool = None
-                batch_starts = range(0, len(sections), 12)
-                for batch_start in batch_starts:
+                fast_reads = {}
+                if getattr(settings, "FAST_SERIAL_ENABLED", True) and len(sections) >= 3:
+                    ocr_pool = open_pool(ocr_plan["workers"])
+                    fast_reads, phase_metrics["fast_serial"] = _read_confirmed_serials(
+                        ocr_pool, source_path, sections, upload.original_filename, ocr_store, report_fast)
+                    progress_start = 48
+                    logger.info("FAST_SERIAL upload=%s metrics=%s", upload_id, phase_metrics["fast_serial"])
+                    # An earlier full recognition of the same page is richer.
+                    for start in list(fast_reads):
+                        if read_cached_page(source_hash, start) is not None:
+                            del fast_reads[start]
+
+                full_total = sum(section.start_index not in fast_reads for section in sections)
+                batches = [[]]
+                doubtful = 0
+                for section in sections:
+                    if section.start_index not in fast_reads:
+                        if doubtful == _FULL_OCR_BATCH:
+                            batches.append([])
+                            doubtful = 0
+                        doubtful += 1
+                    batches[-1].append(section)
+                for batch_number, batch in enumerate(batches):
                     checkpoint(job)
-                    batch = sections[batch_start:batch_start + 12]
-                    batch_plan = ocr_plan if batch_start == 0 else resource_plan(Path(settings.BASE_DIR), "ocr", len(batch), getattr(settings, "OCR_DOCUMENT_WORKERS", 2))
-                    ocr_workers = min(batch_plan["workers"], len(batch))
-                    phase_metrics["resource_ocr_batches"].append({**batch_plan, "start_document": batch_start + 1, "workers": ocr_workers})
+                    batch_start = created
+                    if batch_number == 0:
+                        batch_plan = ocr_plan
+                    else:
+                        batch_plan = resource_plan(
+                            Path(settings.BASE_DIR), "ocr", max(len(batch), ocr_pool.workers),
+                            getattr(settings, "OCR_DOCUMENT_WORKERS", 2))
+                    ocr_workers = batch_plan["workers"]
+                    phase_metrics["resource_ocr_batches"].append({**batch_plan, "start_document": batch_start + 1})
                     logger.info("RESOURCE_PLAN upload=%s stage=ocr batch_start=%s workers=%s calibrated=%s reasons=%s", upload_id, batch_start + 1, ocr_workers, batch_plan["calibrated"], batch_plan["reasons"])
                     if ocr_pool is None or ocr_pool.workers != ocr_workers:
                         if ocr_pool is not None:
                             batch_metrics.append(ocr_pool.metrics())
                         pool_stack.close()
-                        ocr_pool = pool_stack.enter_context(OCRSupervisor(
-                            ocr_workers, mode=getattr(settings, "OCR_EXECUTION_MODE", "process"),
-                            heartbeat=update_progress,
-                        ))
+                        ocr_pool = open_pool(ocr_workers)
+                    ocr_pool.share_pages = full_total < ocr_pool.workers
 
                     def consume_one():
                         nonlocal processed
                         document, ticket, restored, evidence_name = pending_recognition.popleft()
                         checkpoint(job)
-                        if restored is not None:
+                        fast = fast_reads.get(document.start_page - 1) if ticket is None and restored is None else None
+                        if fast is not None:
+                            bundle, combined_text = fast
+                            cache_hit = False
+                        elif restored is not None:
                             bundle, combined_text = restored
                             cache_hit = True
                             checkpoint_metrics["ocr_documents_reused"] += 1
@@ -858,7 +953,7 @@ def process_upload(upload_id: int, celery_task_id: str = "") -> dict:
                             else:
                                 accepted_numbers[normalized] = document
                         processed += 1
-                        update_progress()
+                        update_progress(force=False)
                         if processed % 5 == 0 or processed == len(sections):
                             logger.info("OCR_PROGRESS upload=%s documents=%s/%s", upload_id, processed, len(sections))
 
@@ -873,11 +968,13 @@ def process_upload(upload_id: int, celery_task_id: str = "") -> dict:
                                     restored = _deserialize_recognition(raw)
                                 except (KeyError, TypeError, ValueError, AttributeError):
                                     restored = None
-                        ticket = None if restored is not None else ocr_pool.submit(source_path, section.start_index, source_hash, split_only)
+                        needs_full = restored is None and section.start_index not in fast_reads
+                        ticket = ocr_pool.submit(source_path, section.start_index, source_hash, split_only) if needs_full else None
                         pending_recognition.append((document, ticket, restored, evidence_name))
                         created += 1
-                        update_progress()
-                        while len(pending_recognition) >= ocr_pool.max_pending:
+                        update_progress(force=False)
+                        while pending_recognition and (
+                                pending_recognition[0][1] is None or ocr_pool.pending >= ocr_pool.max_pending):
                             consume_one()
                     while pending_recognition:
                         consume_one()
