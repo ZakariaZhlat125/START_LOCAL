@@ -16,7 +16,7 @@ from apps.ingestion.forms import UploadForm
 from apps.ingestion.models import ProcessingJob, Upload
 from engines.barcode.invoices import _looks_like_qr, locate_symbols, redact_symbols
 from engines.ocr.page_worker import _deserialize_recognition
-from engines.ocr.recognition import recognize_invoice_header
+from engines.ocr.recognition import _english_header, recognize_invoice_header
 from engines.ocr.tesseract import OCRAttempt
 from engines.pdf.pipeline import process_upload
 from engines.pdf.sections import build_invoice_sections
@@ -32,6 +32,30 @@ def stamp(page, value, top=130, fmt=zxingcpp.BarcodeFormat.Code128):
 
 
 class InvoiceSectionTests(SimpleTestCase):
+    def test_boxed_english_number_requires_label_and_matching_cell_reads(self):
+        def verify(first, second, heading="Number", score=95):
+            def read(image, dpi, psm, profile):
+                if profile == "invoice_roi_focus":
+                    return OCRAttempt(dpi, psm, "Invoice " + heading, 94, 1, word_boxes=(
+                        ("Invoice", 93, (0, 0, 55, 20)), (heading, 95, (60, 0, 130, 20))))
+                value = first if dpi == 300 else second
+                return OCRAttempt(dpi, psm, value, score, 1, line_word_confidences=(((value, score),),))
+
+            with patch("engines.ocr.recognition.boxed_number", return_value=(object(), object())), \
+                    patch("engines.ocr.recognition.faint_serial", return_value=None), \
+                    patch("engines.ocr.recognition.recognize_image", side_effect=read):
+                return _english_header(None)
+
+        number = "0012345600015"
+        result, _ = verify(number, number)
+        self.assertEqual([item["value"] for item in result.candidates], [number, number])
+        self.assertEqual({item["field_key"] for item in result.candidates}, {"invoice_number"})
+        self.assertEqual(len({item["run_key"] for item in result.candidates}), 2)
+        self.assertIsNone(verify(number, "0012345600016"))
+        self.assertIsNone(verify(number, number, heading="Date"))
+        self.assertIsNone(verify(number, number, score=55))
+        self.assertIsNone(verify("310156950500003", "310156950500003"))
+
     def test_header_requires_two_matching_labelled_reads(self):
         def read(value, dpi, label="الفاتورة"):
             return OCRAttempt(dpi, 6, value, 95, 10, word_boxes=(

@@ -15,6 +15,7 @@ from engines.naming.decision import CandidateEvidence, decide_document_number
 from engines.naming.extraction import extract_number_candidates, select_primary_candidates
 from engines.naming.normalization import normalize_number, normalize_arabic_text
 from engines.naming.extraction import looks_like_vat_registration
+from engines.ocr.invoice_cells import boxed_number, faint_serial
 from engines.ocr.tesseract import OCRAttempt, recognize_image
 from engines.pdf.renderer import render_page_image
 
@@ -32,6 +33,7 @@ class RecognitionBundle:
     stop_reason: str = ""
     label_focus_attempted: bool = False
     label_focus_confirmed: bool = False
+    page_number: int = 1
 
 
 def _confidence_token(token):
@@ -1012,6 +1014,57 @@ def _header_value(attempt, credit):
     return values[0] if len(values) == 1 else None
 
 
+def _match_heading(image, dpi, expected):
+    # Retry as a raw line if the colon or table border disrupts segmentation.
+    for psm in (7, 13):
+        title = recognize_image(image, dpi=dpi, psm=psm, profile="invoice_roi_focus")
+        words = [(word, score or 0) for text, score, _ in title.word_boxes
+                 if (word := _label_word(text))]
+        # Capital I and lowercase l are nearly indistinguishable in these scans.
+        if (not title.error and len(words) >= 2 and words[0][0] in {"invoice", "lnvoice"}
+                and words[1][0] == expected and max(words[0][1], words[1][1]) >= 80):
+            return title
+    return None
+
+
+def _english_header(page):
+    """Confirm a printed field independently of document order or the filename."""
+    for locate, field, label, scales in (
+        (boxed_number, "invoice_number", "Invoice Number", (300, 320, 340, 260, 280)),
+        (faint_serial, "invoice_serial", "Invoice Serial", (220, 260, 300)),
+    ):
+        attempts, candidates = [], []
+        for dpi in scales:
+            crops = locate(page, dpi, settings.OCR_MAX_PIXELS)
+            if not crops:
+                continue
+            heading, cell = crops
+            title = _match_heading(heading, dpi, label.split()[1].lower())
+            if not title:
+                continue
+            read = recognize_image(cell, dpi=dpi, psm=7, profile="invoice_cell")
+            token = _isolated_word(read)
+            if not token or not 8 <= len(token[0]) <= 20:
+                continue
+            value, score = token
+            if score is None or score < max(80, settings.OCR_MIN_WORD_CONFIDENCE):
+                continue
+            if candidates and candidates[0]["value"] != value:
+                return None
+            attempts.extend((title, read))
+            candidates.append({
+                "source": "tesseract", "run_key": f"tesseract:{dpi}:7:invoice_cell",
+                "value": value, "display_value": value, "confidence": score,
+                "label": label, "context": f"{label} {value}", "priority": 105,
+                "line_box": None, "field_key": field,
+            })
+            if len(candidates) >= max(2, settings.OCR_AUTO_APPROVAL_MIN_RUNS):
+                text = "\n".join(item["context"] for item in candidates)
+                return RecognitionBundle("", tuple(attempts), tuple(candidates), "invoice",
+                                         stopped_early=True, stop_reason="invoice_header"), text
+    return None
+
+
 def recognize_invoice_header(page):
     """Read the labelled number in a scanned Arabic invoice or credit-note header."""
     import pymupdf as fitz
@@ -1072,7 +1125,7 @@ def recognize_invoice_header(page):
                 text = "\n".join(item.text for item in attempts)
                 return RecognitionBundle("", tuple(attempts), tuple(candidates), "invoice",
                                          stopped_early=True, stop_reason="invoice_header"), text
-    return None
+    return _english_header(page)
 
 
 def full_page_passes() -> list[tuple[int, int, str]]:

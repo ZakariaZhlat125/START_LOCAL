@@ -140,7 +140,7 @@ def _red_serial(page, overview, label):
     attempts = [overview]
     candidates = []
     required = max(2, int(settings.OCR_AUTO_APPROVAL_MIN_RUNS))
-    for dpi in (_RENDER_DPI, _CELL_DPI, 340):
+    for dpi in (_RENDER_DPI, _CELL_DPI, 340, 320, 360, 280):
         if clip.get_area() * (dpi / 72) ** 2 > settings.OCR_MAX_PIXELS:
             continue
         start = time.perf_counter()
@@ -177,6 +177,12 @@ def read_invoice_serial(page) -> FastRead:
 
     overview = recognize_image(_resize(header, _HEADER_DPI), dpi=_HEADER_DPI, psm=11, profile=PROFILE)
     label = _serial_label(overview)
+    if label is None and any(_label_word(word) == "serial" for word, _, _ in overview.word_boxes):
+        english = recognize_image(_resize(header, _HEADER_DPI), dpi=_HEADER_DPI, psm=11,
+                                  profile="invoice_label_en")
+        label = _serial_label(english)
+        if label is not None:
+            return _red_serial(page, english, label)
     if label is None:
         return FastRead()
     number = _number_beside(overview, label)

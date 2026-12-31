@@ -16,7 +16,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from PIL import Image, ImageDraw, ImageFont
 
 from apps.ingestion.models import Upload
-from engines.naming.sequences import verify_serial_sequence
+from engines.naming.sequences import complete_serial_range, verify_serial_sequence
 from engines.ocr import native, supervisor as supervisor_module
 from engines.ocr.arabic_serial import _TEMPLATES, read_digits
 from engines.ocr.fast_serial import FastRead, erase_rules, read_invoice_serial
@@ -24,7 +24,8 @@ from engines.ocr.page_worker import _deserialize_recognition
 from engines.ocr.recognition import RecognitionBundle
 from engines.ocr.supervisor import OCRSupervisor
 from engines.ocr.tesseract import OCRAttempt, recognize_image
-from engines.pdf.pipeline import process_upload
+from engines.pdf.pipeline import _complete_red_batch, process_upload
+from engines.pdf.sections import PageSection
 from engines.pdf.renderer import render_page_image
 from engines.resource_policy import Hardware, decide
 
@@ -38,6 +39,37 @@ def invoices(*counters):
 
 
 class SerialSequenceTests(SimpleTestCase):
+    def test_complete_range_requires_one_prefix_and_no_gaps_or_duplicates(self):
+        name = "مبيعات_من_٨٣٩_الي_٨٤١.pdf"
+        values = ["2615740000841", "2615740000839", "2615740000840"]
+        self.assertTrue(complete_serial_range(name, values))
+        for last in ("", values[1], "2615740000842", "2625740000840"):
+            self.assertFalse(complete_serial_range(name, [*values[:2], last]))
+        self.assertFalse(complete_serial_range("scan.pdf", values))
+
+    def test_receipt_before_invoice_requires_complete_batch(self):
+        def red(n):
+            number = serial(n)
+            attempt = OCRAttempt(300, 7, number, 96, 1, profile="arabic_serial_template")
+            return FastRead(True, number, RecognitionBundle("", (attempt,), ()), number)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "batch.pdf"
+            with fitz.open() as pdf:
+                pdf.new_page(width=420, height=280)
+                for _ in range(4):
+                    pdf.new_page()
+                pdf.save(path)
+            sections = [PageSection(0, 1), *(PageSection(i, i) for i in range(2, 5))]
+            reads = {0: FastRead(), 2: red(2658), 3: red(2659), 4: red(2661)}
+            with patch.object(OCRSupervisor, "read_serials", return_value=[(1, red(2660))]) as scan:
+                batch = _complete_red_batch(OCRSupervisor, path, sections, "من 2658 الى 2661", reads)
+                scan.assert_called_once_with(path, [1])
+                self.assertEqual(batch[0].bundle.page_number, 2)
+                self.assertEqual(batch[0].value, serial(2660))
+                scan.return_value = [(1, red(2661))]
+                self.assertIsNone(_complete_red_batch(OCRSupervisor, path, sections, "من 2658 الى 2661", reads))
+
     name = "مبيعات من 2658 الى 2878 ملف رقم 15.pdf"
 
     def test_consecutive_serials_confirm_each_other(self):
@@ -122,7 +154,7 @@ class FastSerialReadTests(SimpleTestCase):
         for results, expected in (
             ([None, number, number], number[0]),
             ([number, ("001234560008", 96)], ""),
-            ([None, number, None], ""),
+            ([None, number, None, None, None, None], ""),
         ):
             with self.subTest(results=results), patch("engines.ocr.fast_serial.read_digits", side_effect=results):
                 result = self.read(("unreadable", 15))

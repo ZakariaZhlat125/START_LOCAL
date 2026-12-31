@@ -94,6 +94,7 @@ def _serialize_recognition(bundle, combined_text: str) -> dict:
         "combined_text": combined_text,
         "bundle": {
             "pdf_text": bundle.pdf_text,
+            "page_number": bundle.page_number,
             "attempts": [
                 {
                     "dpi": item.dpi, "psm": item.psm, "text": item.text,
@@ -139,6 +140,7 @@ def _deserialize_recognition(data: dict):
     ) for item in raw.get("attempts", []))
     bundle = RecognitionBundle(
         pdf_text=str(raw.get("pdf_text", "")), attempts=attempts,
+        page_number=int(raw.get("page_number", 1)),
         candidates=tuple(raw.get("candidates", [])),
         document_type=str(raw.get("document_type", "unknown")),
         type_confidence=float(raw.get("type_confidence", 0) or 0),

@@ -170,7 +170,7 @@ OCR_LABEL_FOCUS_ENABLED = env_bool("OCR_LABEL_FOCUS_ENABLED", True)
 # Every other document still gets the full recognition.
 FAST_SERIAL_ENABLED = env_bool("FAST_SERIAL_ENABLED", True)
 OCR_CACHE_ENABLED = env_bool("OCR_CACHE_ENABLED", True)
-OCR_CACHE_VERSION = 4
+OCR_CACHE_VERSION = 5
 OCR_CACHE_TTL_DAYS = max(1, env_int("OCR_CACHE_TTL_DAYS", 90))
 # Parallelize OCR across documents inside one upload; each worker opens its own PDF handle.
 OCR_DOCUMENT_WORKERS = max(1, min(6, env_int("OCR_DOCUMENT_WORKERS", 2), os.cpu_count() or 2))

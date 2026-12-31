@@ -54,6 +54,19 @@ def dense_invoice_image():
 
 
 class BarcodeSeparatorVerificationTests(unittest.TestCase):
+    def test_streaked_divider_retry_still_requires_the_exact_linear_symbol(self):
+        from unittest.mock import Mock
+        image = sparse_divider_image()
+        for code, expected in ((FakeBarcode("123456", "Code128"), True),
+                               (FakeBarcode("123456", "QRCode"), False),
+                               (FakeBarcode("123457", "Code128"), False)):
+            with patch.object(reader, "render_page_image", side_effect=lambda *a, **k: image.copy()), \
+                    patch.object(reader, "read_barcodes", side_effect=[[], [], [code], []]):
+                accepted, details = reader._verify_index(Mock(), 0, "123456", 190, 9000000)
+                self.assertEqual(accepted, expected)
+                if expected:
+                    self.assertEqual(details["retry_dpi"], 110)
+
     def test_sparse_signature_detects_barcode_band_in_lower_page(self):
         image = sparse_divider_image()
         try:

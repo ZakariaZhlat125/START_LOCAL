@@ -6,6 +6,7 @@ import time
 import tempfile
 from collections import Counter, deque
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 
 from django.core.files import File
@@ -31,7 +32,7 @@ from engines.naming.decision import CandidateEvidence, decide_document_number
 from engines.naming.extraction import select_primary_candidates
 from engines.naming.normalization import normalize_arabic_text, normalize_number, safe_document_number
 from engines.naming.metadata import extract_document_metadata
-from engines.naming.sequences import extract_range_hint, verify_serial_sequence
+from engines.naming.sequences import complete_serial_range, extract_range_hint, verify_serial_sequence
 from engines.ocr.page_worker import (
     _cache_dir, _cache_path, _safe_cache_path, _read_cache, _write_cache,
     _ocr_cache_identity, _serialize_recognition, _deserialize_recognition,
@@ -133,6 +134,38 @@ def _saved_fast_reads(store, starts):
     return reads if set(reads) == set(starts) else None
 
 
+def _complete_red_batch(supervisor, source_path, sections, filename, reads):
+    """Try page two behind a small receipt only for a complete red-serial batch."""
+    hint = extract_range_hint(filename)
+    if not hint or len(reads) != len(sections) or len(reads) != hint[1] - hint[0] + 1:
+        return None
+
+    def red(read):
+        return (read.value and read.bundle and read.bundle.attempts
+                and read.bundle.attempts[-1].profile == "arabic_serial_template")
+
+    pending = [s for s in sections if not reads[s.start_index].value]
+    if sum(bool(red(read)) for read in reads.values()) < max(3, len(reads) - 1):
+        return None
+    batch = reads.copy()
+    if pending:
+        section = pending[0]
+        start = section.start_index
+        if reads[start].labelled or section.end_index <= start:
+            return None
+        with fitz.open(source_path) as source:
+            first = source[start]
+            if first.rect.height >= first.rect.width or first.rect.width >= 500 or first.get_text().strip():
+                return None
+        for _, reading in supervisor.read_serials(source_path, [start + 1]):
+            if red(reading):
+                batch[start] = replace(reading, bundle=replace(reading.bundle, page_number=2))
+    if all(red(read) for read in batch.values()) and complete_serial_range(
+            filename, [read.value for read in batch.values()]):
+        return batch
+    return None
+
+
 def _read_confirmed_serials(supervisor, source_path, sections, filename, store, report):
     """Read every invoice serial quickly; keep those the sequence confirms.
 
@@ -155,6 +188,11 @@ def _read_confirmed_serials(supervisor, source_path, sections, filename, store, 
                 "recognition": _serialize_recognition(read.bundle, read.text) if read.value else None,
             } for start, read in reads.items()})
     confirmed = verify_serial_sequence(filename, [(reads[start].labelled, reads[start].value) for start in starts])
+    if len(confirmed) < len(starts):
+        batch = _complete_red_batch(supervisor, source_path, sections, filename, reads)
+        if batch:
+            reads = batch
+            confirmed = set(range(len(starts)))
     result = {starts[i]: (reads[starts[i]].bundle, reads[starts[i]].text) for i in confirmed}
     return result, {
         "documents": len(sections), "invoices": sum(read.labelled for read in reads.values()),
@@ -174,7 +212,7 @@ def _persist_recognition(document: Document, bundle, combined_text: str, *, cach
     document.supplier_invoice_reference = metadata["supplier_invoice_reference"]
 
     pdf_run = OCRRun.objects.create(
-        document=document, source=OCRRun.Source.PDF_TEXT, page_number=1,
+        document=document, source=OCRRun.Source.PDF_TEXT, page_number=bundle.page_number,
         raw_text=bundle.pdf_text[:100_000], elapsed_ms=0,
         average_confidence=100 if bundle.pdf_text else None, cache_hit=cache_hit,
     )
@@ -182,7 +220,7 @@ def _persist_recognition(document: Document, bundle, combined_text: str, *, cach
 
     for attempt in bundle.attempts:
         run = OCRRun.objects.create(
-            document=document, source=OCRRun.Source.TESSERACT, page_number=1,
+            document=document, source=OCRRun.Source.TESSERACT, page_number=bundle.page_number,
             dpi=attempt.dpi, psm=attempt.psm, preprocessing_profile=attempt.profile,
             language=settings.OCR_LANGUAGES, elapsed_ms=attempt.elapsed_ms,
             average_confidence=attempt.average_confidence, raw_text=attempt.text[:100_000],
@@ -204,7 +242,7 @@ def _persist_recognition(document: Document, bundle, combined_text: str, *, cach
         identifier_normalized = normalize_number(candidate_value or normalized)[:100]
         run = run_by_key.get(item["run_key"])
         NumberCandidate.objects.create(
-            document=document, ocr_run=run, source=source_key, page_number=1,
+            document=document, ocr_run=run, source=source_key, page_number=bundle.page_number,
             field_key=field_key[:32], priority=item.get("priority", 0),
             value=candidate_value, normalized_value=normalized,
             label=str(item.get("label", ""))[:80], context=str(item.get("context", ""))[:500],

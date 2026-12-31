@@ -377,7 +377,16 @@ def _scan_index(document, page_index, target, dpi, retry_dpi, final_dpi, max_pix
 
 def _verify_index(document, page_index, target, dpi, max_pixels):
     try:
-        return inspect_separator_page(document.load_page(page_index), target, dpi, max_pixels)
+        page = document.load_page(page_index)
+        accepted, detail = inspect_separator_page(page, target, dpi, max_pixels)
+        # Thin scanner streaks can interrupt the bars at high resolution.
+        # Recheck the whole sparse sheet, still requiring an exact linear code.
+        if (not accepted and dpi > 120 and detail["reason"] == "target_not_decoded_on_verification_pass"
+                and detail["sparse_linear_signature"] and detail["bar_continuity"] >= .9):
+            recovered, retry = inspect_separator_page(page, target, 110, max_pixels)
+            if recovered and retry["reason"] == "exact_one_dimensional_target_on_sparse_page":
+                return True, {**retry, "retry_dpi": 110}
+        return accepted, detail
     except Exception as exc:
         raise RuntimeError(f"BARCODE_VERIFY_FAILED page={page_index + 1} dpi={dpi}: {exc}") from exc
 

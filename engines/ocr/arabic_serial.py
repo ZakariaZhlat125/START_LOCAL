@@ -8,7 +8,7 @@ def _runs(active):
     return edges.reshape(-1, 2)
 
 
-def _glyphs(image):
+def _glyphs(image, *, aligned=False):
     red, green, blue = np.asarray(image, dtype=np.int16).transpose(2, 0, 1)
     ink = (red - np.maximum(green, blue) > 16) & (green < 195)
     bands = _runs(ink.sum(axis=1) >= 8)
@@ -17,6 +17,13 @@ def _glyphs(image):
         return
     top, bottom = bands[0]
     row = ink[top:bottom]
+    if aligned:
+        # A dark table rule can have a red fringe from JPEG compression.
+        # Only ignore ink outside a continuous rule near the left edge.
+        rules = np.flatnonzero((green[:, :image.width // 4] < 180).mean(axis=0) > .52)
+        if len(rules):
+            row = row.copy()
+            row[:, :rules[-1] + 3] = False
     columns = _runs(row.sum(axis=0) >= 2)
     if not 8 <= len(columns) <= 20:
         return
@@ -34,9 +41,14 @@ def _glyphs(image):
         y = top + (ys[0] + ys[-1] + 1) / 2
         if abs(y - (top + bottom) / 2) > .3 * pitch:
             return
-        patch = image.crop((round(x - pitch * .48), round(y - pitch * .6),
-                            round(x + pitch * .48), round(y + pitch * .6)))
-        gray = patch.getchannel("G").resize((8, 10), Image.Resampling.BILINEAR)
+        box = (x - pitch * .48, y - pitch * .6, x + pitch * .48, y + pitch * .6)
+        if aligned:
+            if box[0] < 0 or box[1] < 0 or box[2] > image.width or box[3] > image.height:
+                return
+            gray = image.getchannel("G").resize((8, 10), Image.Resampling.BILINEAR, box=box)
+        else:
+            patch = image.crop(tuple(round(v) for v in box))
+            gray = patch.getchannel("G").resize((8, 10), Image.Resampling.BILINEAR)
         glyphs.append(255. - np.asarray(gray, dtype=float))
     return np.array(glyphs)
 
@@ -61,7 +73,10 @@ _REFERENCE = _REFERENCE / np.linalg.norm(_REFERENCE, axis=1, keepdims=True)
 
 def read_digits(image: Image.Image) -> tuple[str, float] | None:
     """Return left-to-right digits and minimum cosine similarity as a percentage."""
-    glyphs = _glyphs(image)
+    return _match(_glyphs(image)) or _match(_glyphs(image, aligned=True))
+
+
+def _match(glyphs):
     if glyphs is None:
         return
     vectors = glyphs.reshape(len(glyphs), -1)

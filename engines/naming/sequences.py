@@ -30,7 +30,7 @@ def extract_range_hint(filename: str | None) -> tuple[int, int] | None:
     This hint is for quality-control reporting only. It never assigns,
     changes, or guesses a document identifier.
     """
-    normalized = normalize_arabic_text(filename or "")
+    normalized = normalize_arabic_text(filename or "").replace("_", " ")
     match = _RANGE_HINT.search(normalized)
     if not match:
         return None
@@ -192,6 +192,18 @@ def analyze_upload_sequence(
 
 
 _SERIAL_COUNTER_DIGITS = 4
+
+
+def complete_serial_range(filename, values):
+    """Verify a shuffled batch only if every printed serial is unique and present."""
+    hint = extract_range_hint(filename)
+    if not hint or len(values) < 3 or hint[1] - hint[0] + 1 != len(values):
+        return False
+    width = max(_SERIAL_COUNTER_DIGITS, len(str(hint[1])))
+    if not all(value.isdigit() and len(value) > width for value in values):
+        return False
+    return (len({value[:-width] for value in values}) == 1
+            and {int(value[-width:]) for value in values} == set(range(hint[0], hint[1] + 1)))
 
 
 def verify_serial_sequence(filename: str | None, reads: Iterable[tuple[bool, str]]) -> set[int]:
