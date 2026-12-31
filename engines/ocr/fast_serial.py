@@ -2,7 +2,8 @@
 
 The printed table rules around the number are what defeats a normal pass, so
 they are erased first. One pass then finds the "Invoice Serial" label and the
-number beside it; a second pass reads that number alone at another resolution.
+number beside it. A second pass reads that number alone at another resolution.
+If only the label is found, check the adjacent cell for red Arabic-Indic digits.
 The evidence uses the same decision rules as a full recognition.
 
 A result from here is only a proposal. The pipeline uses it when the sequence of
@@ -12,10 +13,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import time
 
 from django.conf import settings
 import numpy as np
 from PIL import Image
+import pymupdf as fitz
 
 from engines.naming.classification import classify_document_type
 from engines.naming.extraction import looks_like_vat_registration
@@ -23,7 +26,8 @@ from engines.ocr.recognition import (
     RecognitionBundle, _confidence_token, _current_decision, _isolated_word, _label_word,
     _word_row_overlap,
 )
-from engines.ocr.tesseract import recognize_image
+from engines.ocr.arabic_serial import read_digits
+from engines.ocr.tesseract import OCRAttempt, recognize_image
 from engines.pdf.renderer import render_page_image
 
 PROFILE = "fast_serial"
@@ -126,6 +130,36 @@ def _candidate(value, score, dpi, psm, profile, context):
     }
 
 
+def _red_serial(page, overview, label):
+    """Map the confirmed label back to page points and read only its left-hand cell."""
+    x = page.rect.width * _HEADER[0] + label[0] * 72 / _HEADER_DPI
+    y = page.rect.height * _HEADER[1] + (label[1] + label[3]) * 36 / _HEADER_DPI
+    clip = fitz.Rect(x - .15 * page.rect.width, y - 9, x, y + 9) & page.rect
+    if clip.is_empty:
+        return FastRead(labelled=True)
+    attempts = [overview]
+    candidates = []
+    required = max(2, int(settings.OCR_AUTO_APPROVAL_MIN_RUNS))
+    for dpi in (_RENDER_DPI, _CELL_DPI, 340):
+        if clip.get_area() * (dpi / 72) ** 2 > settings.OCR_MAX_PIXELS:
+            continue
+        start = time.perf_counter()
+        pix = page.get_pixmap(dpi=dpi, clip=clip, colorspace=fitz.csRGB)
+        result = read_digits(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+        if not result:
+            continue
+        value, score = result
+        if looks_like_vat_registration(value) or (candidates and candidates[0]["value"] != value):
+            return FastRead(labelled=True)
+        elapsed = round((time.perf_counter() - start) * 1000)
+        attempt = OCRAttempt(dpi, 7, value, score, elapsed, profile="arabic_serial_template")
+        attempts.append(attempt)
+        candidates.append(_candidate(value, score, dpi, 7, attempt.profile, f"Invoice Serial {value}"))
+        if len(candidates) >= required:
+            return _proposal(tuple(attempts), tuple(candidates), overview.text + "\nInvoice Serial " + value)
+    return FastRead(labelled=True)
+
+
 def read_invoice_serial(page) -> FastRead:
     """Propose the serial printed beside the label, or say what was missing."""
     if (page.get_text("text") or "").strip():
@@ -147,7 +181,7 @@ def read_invoice_serial(page) -> FastRead:
         return FastRead()
     number = _number_beside(overview, label)
     if number is None:
-        return FastRead(labelled=True)
+        return _red_serial(page, overview, label)
     value, score, box = number
 
     ratio = _RENDER_DPI / _HEADER_DPI
@@ -166,7 +200,11 @@ def read_invoice_serial(page) -> FastRead:
         _candidate(value, score, _HEADER_DPI, 11, PROFILE, f"Invoice Serial {value}"),
         _candidate(isolated[0], isolated[1], _CELL_DPI, 7, CELL_PROFILE, f"Serial cell: {reading.text}"),
     )
-    document_type = classify_document_type(overview.text)
+    return _proposal((overview, reading), candidates, overview.text)
+
+
+def _proposal(attempts, candidates, text):
+    document_type = classify_document_type(text)
     decision = _current_decision(
         list(candidates), document_type.code, max(2, int(settings.OCR_AUTO_APPROVAL_MIN_RUNS)),
         float(settings.OCR_MIN_WORD_CONFIDENCE), float(getattr(settings, "OCR_MIN_SUPPORT_CONFIDENCE", 50)),
@@ -175,7 +213,7 @@ def read_invoice_serial(page) -> FastRead:
     if not decision.accepted:
         return FastRead(labelled=True)
     bundle = RecognitionBundle(
-        "", (overview, reading), candidates, document_type.code, document_type.confidence,
+        "", attempts, candidates, document_type.code, document_type.confidence,
         stopped_early=True, stop_reason="fast_serial",
     )
-    return FastRead(True, decision.value, bundle, overview.text)
+    return FastRead(True, decision.value, bundle, text)

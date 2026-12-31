@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 from apps.ingestion.models import Upload
 from engines.naming.sequences import verify_serial_sequence
 from engines.ocr import native, supervisor as supervisor_module
+from engines.ocr.arabic_serial import _TEMPLATES, read_digits
 from engines.ocr.fast_serial import FastRead, erase_rules, read_invoice_serial
 from engines.ocr.page_worker import _deserialize_recognition
 from engines.ocr.recognition import RecognitionBundle
@@ -103,6 +104,33 @@ def readings(*numbers, words=LABEL):
 @override_settings(OCR_MAX_PIXELS=9_000_000, OCR_AUTO_APPROVAL_MIN_RUNS=2, OCR_MIN_WORD_CONFIDENCE=80,
                    OCR_MIN_SUPPORT_CONFIDENCE=40, OCR_DPI_STEPS=[120, 170, 260])
 class FastSerialReadTests(SimpleTestCase):
+    def test_arabic_templates_preserve_order_and_zeroes(self):
+        value = "002345678910"
+        line = Image.new("RGB", (16 * len(value) + 32, 40), "white")
+        for index, digit in enumerate(value):
+            tile = Image.new("RGB", (8, 10))
+            tile.putdata([(230, 255 - int(n, 16) * 10, 255 - int(n, 16) * 9)
+                          for n in _TEMPLATES[int(digit)]])
+            line.paste(tile.resize((16, 20)), (16 + index * 16, 10))
+        self.assertEqual(read_digits(line)[0], value)
+        self.assertIsNone(read_digits(line.convert("L").convert("RGB")))
+        ImageDraw.Draw(line).rectangle((48, 0, 63, 39), fill="white")
+        self.assertIsNone(read_digits(line))
+
+    def test_red_digits_require_independent_agreement(self):
+        number = ("001234560007", 95)
+        for results, expected in (
+            ([None, number, number], number[0]),
+            ([number, ("001234560008", 96)], ""),
+            ([None, number, None], ""),
+        ):
+            with self.subTest(results=results), patch("engines.ocr.fast_serial.read_digits", side_effect=results):
+                result = self.read(("unreadable", 15))
+                self.assertEqual(result.value, expected)
+                if expected:
+                    self.assertIn(expected, result.text)
+                    self.assertEqual([a.dpi for a in result.bundle.attempts[1:]], [260, 340])
+
     def read(self, *numbers, words=LABEL, text=""):
         with fitz.open() as document, readings(*numbers, words=words):
             return read_invoice_serial(scan_page(document, text=text))
